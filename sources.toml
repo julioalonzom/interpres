@@ -1,0 +1,290 @@
+# Declarative source manifest for interpres (scholastic Latin -> English).
+#
+# Adding a new work: append a [[works]] table with explicit provenance, license,
+# and split policy, then run `uv run interpres fetch && uv run interpres build`.
+#
+# BENCHMARK RULE 1: A work or section frozen as `test` can NEVER enter `train`
+# or `val`. New works donate held-out test sections BEFORE their first train run.
+#
+# PROVENANCE TIERS:
+#   human_open           - Human scholarly translations with open use/adapt permission
+#   frontier_strong      - CC0/CC-BY Vetera Novis works by Sonnet/Opus/GPT-6.1-Sol + ROOT
+#   frontier_flash       - CC0/CC-BY Vetera Novis works by Gemini 3.8 Flash (+ Sonnet QA)
+#   contributor_frontier - Contributor Opus/Sonnet works with website-only permission
+#                          (public_export MUST be false; opt-in local training only)
+#   excluded             - Never trained on (Haiku/DeepSeek drafts, Benziger PD Summa, etc.)
+
+# ============================================================================
+# TIER 1: HUMAN SCHOLARLY (OPEN LICENSE — PETER SIMPSON)
+# ============================================================================
+
+[[works]]
+slug = "ordinatio"
+title = "Ordinatio (Prologue & Book I)"
+author = "John Duns Scotus"
+century = 14
+genre = "scotist"
+tier = "human_open"
+translator = "Peter L. P. Simpson (aristotelophile.com)"
+license = "redistribution_permission"
+public_export = true
+split = "mixed"
+test_fraction_tail = 0.12
+val_fraction_tail = 0.05
+notes = "Vatican critical edition Latin + Peter Simpson English (July 2025 open use/adapt notice). Last 12% of sections frozen as held-out Scotist human-gold test."
+
+[[works]]
+slug = "correctorium-fratris-thomae"
+title = "Correctorium fratris Thomae"
+author = "William de la Mare"
+century = 13
+genre = "disputed_question"
+tier = "human_open"
+translator = "Peter L. P. Simpson (aristotelophile.com)"
+license = "redistribution_permission"
+public_export = true
+split = "mixed"
+test_fraction_tail = 0.15
+val_fraction_tail = 0.05
+notes = "Glorieux 1927 Latin aligned to Simpson's paragraphs. Last 15% of articles frozen as held-out human-gold test."
+
+# ============================================================================
+# TIER 2: STRONG FRONTIER TEACHERS (CC0 / CC-BY — SONNET / GPT-6.1 SOL + ROOT)
+# ============================================================================
+
+[[works]]
+slug = "torquemada-summa-de-ecclesia"
+title = "Summa de Ecclesia"
+author = "Juan de Torquemada"
+century = 15
+genre = "baroque_treatise"
+tier = "frontier_strong"
+translator = "Vetera Novis (Claude Sonnet 5.5)"
+license = "CC0-1.0"
+public_export = true
+split = "mixed"
+test_fraction_tail = 0.06
+val_fraction_tail = 0.03
+notes = "1561 Venice print; CC0-1.0 translation drafted/revised with Claude Sonnet 5.5."
+
+[[works]]
+slug = "alvarez-de-auxiliis"
+title = "De auxiliis divinae gratiae"
+author = "Diego Álvarez"
+century = 17
+genre = "baroque_treatise"
+tier = "frontier_strong"
+translator = "Vetera Novis (GPT-6.1 Sol + ROOT revision)"
+license = "CC-BY-4.0"
+public_export = true
+split = "mixed"
+test_fraction_tail = 0.08
+val_fraction_tail = 0.04
+notes = "Rome 1610 print; CC-BY-4.0 translation with ROOT semantic revision."
+
+# ============================================================================
+# TIER 3: FRONTIER GEMINI 3.8 FLASH + QA (CC-BY / CC0)
+# ============================================================================
+
+[[works]]
+slug = "summa-theologiae-prima-pars"
+title = "Summa Theologiae, Prima Pars"
+author = "Thomas Aquinas"
+century = 13
+genre = "disputed_question"
+tier = "frontier_flash"
+translator = "Vetera Novis (Gemini 3.8 Flash + Claude Sonnet)"
+license = "CC-BY-4.0"
+public_export = true
+split = "mixed"
+test_fraction_tail = 0.04
+val_fraction_tail = 0.02
+notes = "Leonine Latin + Vetera Novis English (NOT Benziger/Dominican Fathers). Inline Latin glosses stripped automatically during dataset build."
+
+[[works]]
+slug = "correctorium-corruptorii-quare"
+title = "Correctorium corruptorii « Quare »"
+author = "Richard Knapwell"
+century = 13
+genre = "disputed_question"
+tier = "frontier_flash"
+translator = "Vetera Novis (Gemini 3.8 Flash + Claude critic QA)"
+license = "CC-BY-4.0"
+public_export = true
+split = "train"
+val_fraction_tail = 0.05
+notes = "Glorieux 1927 Latin; 119 replies, independent critic QA passed with 0 defects on spot-check."
+
+[[works]]
+slug = "in-libros-posteriorum-analyticorum-expositio"
+title = "In libros Posteriorum analyticorum expositio"
+author = "Thomas Aquinas"
+century = 13
+genre = "commentary"
+tier = "frontier_flash"
+translator = "Vetera Novis (Gemini 3.8 Flash)"
+license = "CC-BY-4.0"
+public_export = true
+split = "test"
+notes = "Held out completely as an unseen Aristotle-commentary test work."
+
+[[works]]
+slug = "in-libros-de-caelo-et-mundo-expositio"
+title = "In libros De caelo et mundo expositio"
+author = "Thomas Aquinas"
+century = 13
+genre = "commentary"
+tier = "frontier_flash"
+translator = "Vetera Novis (Gemini 3.8 Flash)"
+license = "CC-BY-4.0"
+public_export = true
+split = "train"
+val_fraction_tail = 0.05
+notes = "Leonine t. III Aristotle commentary."
+
+[[works]]
+slug = "soto-de-natura-et-gratia"
+title = "De natura et gratia"
+author = "Domingo de Soto"
+century = 16
+genre = "baroque_treatise"
+tier = "frontier_flash"
+translator = "Vetera Novis (Gemini 3.8 Flash)"
+license = "CC-BY-4.0"
+public_export = true
+split = "mixed"
+test_fraction_tail = 0.12
+val_fraction_tail = 0.04
+notes = "1550 print; 16th-century Salamanca theology."
+
+[[works]]
+slug = "cursus-philosophicus-thomisticus-tertia-pars-philosophiae-naturalis"
+title = "Cursus Philosophicus Thomisticus: De Anima"
+author = "John of St. Thomas (Poinsot)"
+century = 17
+genre = "baroque_treatise"
+tier = "frontier_flash"
+translator = "Vetera Novis (Gemini 3.8 Flash)"
+license = "CC-BY-4.0"
+public_export = true
+split = "test"
+notes = "Held out completely as an unseen-author 17th-century Thomist test work."
+
+[[works]]
+slug = "cursus-theologicus-salmanticensis-tomus-ii"
+title = "Cursus Theologicus, Tomus II"
+author = "Salmanticenses"
+century = 17
+genre = "baroque_treatise"
+tier = "frontier_flash"
+translator = "Vetera Novis (Gemini 3.8 Flash)"
+license = "CC-BY-4.0"
+public_export = true
+split = "train"
+val_fraction_tail = 0.04
+notes = "Palme edition; dense 17th-century baroque scholastic prose."
+
+# ============================================================================
+# TIER 4: CONTRIBUTOR OPUS/SONNET (WEBSITE-ONLY PERMISSION — PRIVATE OPT-IN)
+# ============================================================================
+
+[[works]]
+slug = "cajetan-in-isagogen-porphyrii"
+title = "Commentaria in Isagogen Porphyrii"
+author = "Tommaso de Vio Cajetan"
+century = 16
+genre = "commentary"
+tier = "contributor_frontier"
+translator = "Arsalan K. (Claude Sonnet / Opus 5.5)"
+license = "display_permission"
+public_export = false
+split = "test"
+notes = "Website-only permission: private test only, never exported publicly."
+
+[[works]]
+slug = "cajetan-in-categorias-aristotelis"
+title = "Commentaria in Praedicamenta Aristotelis"
+author = "Tommaso de Vio Cajetan"
+century = 16
+genre = "commentary"
+tier = "contributor_frontier"
+translator = "Arsalan K. (Claude Sonnet / Opus 5.5)"
+license = "display_permission"
+public_export = false
+split = "train"
+val_fraction_tail = 0.07
+notes = "Website-only permission: private training opt-in only, never exported publicly."
+
+[[works]]
+slug = "cajetan-in-analytica-posteriora-aristotelis"
+title = "Commentaria in Analytica Posteriora Aristotelis"
+author = "Tommaso de Vio Cajetan"
+century = 16
+genre = "commentary"
+tier = "contributor_frontier"
+translator = "Arsalan K. (Claude Sonnet / Opus 5.5)"
+license = "display_permission"
+public_export = false
+split = "train"
+val_fraction_tail = 0.05
+notes = "Website-only permission: private training opt-in only, never exported publicly."
+
+[[works]]
+slug = "molina-concordia-liberi-arbitrii"
+title = "Concordia liberi arbitrii cum gratiae donis"
+author = "Luis de Molina"
+century = 16
+genre = "baroque_treatise"
+tier = "contributor_frontier"
+translator = "Astro (Claude Opus 5.5)"
+license = "display_permission"
+public_export = false
+split = "mixed"
+test_fraction_tail = 0.08
+val_fraction_tail = 0.04
+notes = "Website-only permission: private training opt-in only, never exported publicly."
+
+[[works]]
+slug = "suarez-disputationes-metaphysicae"
+title = "Disputationes metaphysicae (I–XXVII)"
+author = "Francisco Suárez"
+century = 16
+genre = "baroque_treatise"
+tier = "contributor_frontier"
+translator = "Astro (Claude Opus / human-edited)"
+license = "display_permission"
+public_export = false
+split = "mixed"
+test_fraction_tail = 0.05
+val_fraction_tail = 0.03
+notes = "Website-only permission: private training opt-in only, never exported publicly."
+
+# ============================================================================
+# EXPLICITLY EXCLUDED (WEAK-MODEL DRAFTS OR ARCHAIC PD — NEVER TRAINED ON)
+# ============================================================================
+
+[[works]]
+slug = "franzelin-de-deo-uno"
+title = "Tractatus de Deo uno secundum naturam"
+author = "Johannes Baptist Franzelin"
+century = 19
+genre = "manual"
+tier = "excluded"
+translator = "Haiku subagents"
+license = "CC0-1.0"
+public_export = false
+split = "train"
+notes = "Excluded: drafted by Haiku subagents (avoid distilling from a smaller/weaker teacher)."
+
+[[works]]
+slug = "lennerz-de-deo-uno"
+title = "De Deo Uno"
+author = "Heinrich Lennerz"
+century = 20
+genre = "manual"
+tier = "excluded"
+translator = "DeepSeek / GPT-6 Luna"
+license = "CC-BY-4.0"
+public_export = false
+split = "train"
+notes = "Excluded: DeepSeek/Luna draft tier."

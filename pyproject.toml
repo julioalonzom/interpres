@@ -1,0 +1,51 @@
+[project]
+name = "interpres"
+version = "0.1.0"
+description = "Scholastic Latin-to-English machine translation: dataset builder, evaluation suite, and fine-tuning pipeline"
+readme = "README.md"
+license = "Apache-2.0"
+authors = [
+    { name = "Julio Alonzo" },
+]
+requires-python = ">=3.12"
+dependencies = [
+    "numpy>=2.0.0",
+    "rapidfuzz>=3.10.0",
+    "sacrebleu>=2.5.0",
+    "scipy>=1.14.0",
+]
+
+[project.urls]
+Repository = "https://github.com/julioalonzom/interpres"
+
+[project.optional-dependencies]
+infer = [
+    "accelerate>=1.0.0",
+    "huggingface-hub>=0.30.0",
+    "peft>=0.15.0",
+    "torch>=2.5.0",
+    "transformers>=5.0.0",
+]
+vllm = [
+    "huggingface-hub>=0.30.0",
+    "vllm>=0.8.0",
+]
+
+[project.scripts]
+interpres = "interpres.cli:main"
+
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[dependency-groups]
+cloud = [
+    "huggingface-hub>=0.30.0",
+    "modal>=1.6.1",
+]
+dev = [
+    "pytest>=9.0.0",
+]
+
+[tool.uv]
+default-groups = ["dev", "cloud"]
