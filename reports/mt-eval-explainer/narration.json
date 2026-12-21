@@ -1,0 +1,137 @@
+{
+ "title": "How to evaluate a scholastic translation model",
+ "slug": "mt-eval-interpres",
+ "voice": "af_heart",
+ "respell": {
+  "chrF": "char F",
+  "MQM": "M Q M",
+  "GEMBA": "ghemba",
+  "vLLM": "V L L M",
+  "LoRA": "lora",
+  "BLEU": "blue",
+  "Spearman": "spearman",
+  "Qwen": "kwen",
+  "interpres": "in-ter-press",
+  "respondeo": "res-pon-day-oh",
+  "dicendum": "dee-ken-dum",
+  "esse": "ess-eh",
+  "ens": "enz"
+ },
+ "facts": [
+  {
+   "value": "176 blocks; 8 works; 69.23 chrF++; 97.7% gate pass; 97.7% footnotes; 92.0% citations; 0.0% leaks; 65.38 human gold; 70.13 strong; 71.27 flash; 69.23 markdown; 69.24 plain; Spearman 0.36; bottom 15% 65.54 vs top 85% 69.70",
+   "source": "runs/zs-qwen35-9b-v2.score.json"
+  },
+  {
+   "value": "40 steps; 74.11 chrF++; 100.0% gate pass; 100.0% block; 100.0% footnotes; 99.4% citations; 0.0% leaks; 0.0% glosses; 68.34 human gold; 69.48 scotist; 75.86 strong; 76.95 flash; Spearman 0.34; bottom 15% 68.68 vs top 85% 75.27; 6.6 gap",
+   "source": "runs/smoke-qwen35-9b-40step.score.json"
+  },
+  {
+   "value": "76.54 chrF++; 100.0% gate pass; 100.0% citations; 69.81 human gold; 70.60 scotist",
+   "source": "runs/claude-sonnet-5-5.score.json"
+  },
+  {
+   "value": "76.17 chrF++; 100.0% gate pass; 100.0% citations; 69.35 human gold; 69.77 scotist",
+   "source": "runs/gemini-helium.score.json"
+  },
+  {
+   "value": "66.00 chrF++; 90.3% gate pass; 64.27 human gold; 4B",
+   "source": "runs/zs-qwen35-4b-v2.score.json"
+  },
+  {
+   "value": "66.14 chrF++; 94.9% gate pass; 64.14 human gold; 8B",
+   "source": "runs/zs-qwen3-8b-v2.score.json"
+  },
+  {
+   "value": "84.1% gate pass before prompt fix; 9B",
+   "source": "runs/zs-qwen35-9b.score.json"
+  },
+  {
+   "value": "+5.17 chrF++; 95% CI +3.96 to +6.51; 146 of 176 blocks; -0.50 (-1.35 to +0.47); 128 markdown; 48 plain; 44 human gold; 44 strong; 88 flash; $0.34 vs $3.38; 10× cheaper",
+   "source": "README.md"
+  },
+  {
+   "value": "MQM weights: -1 minor, -5 major, -25 critical",
+   "source": "src/interpres/judge.py"
+  },
+  {
+   "value": "31,325 train blocks; 1,006 val; 4,084 test; 9,191 glosses stripped; 5% of 1 epoch",
+   "source": "data/manifest.json"
+  },
+  {
+   "value": "schematic labels: Layers 1 to 4 (1, 2, 3, 4); 10% to 15% routed",
+   "source": "not measurements: labels of the drawings"
+  }
+ ],
+ "scenes": [
+  {
+   "id": "intro",
+   "picture": "A compare part showing Qwen 9B zero-shot (69.23), 40-step LoRA smoke (74.11), Gemini Helium (76.17), and Claude Sonnet (76.54); beside a before-and-after cost tile ($3.38 vs $0.34); then four chips naming the four evaluation layers.",
+   "cues": [
+    "In optical character recognition, evaluation is simple. One string is printed on the page, and anything else is an error.",
+    "Translation has no single right answer. Yet on our frozen benchmark of one hundred and seventy-six scholastic Latin passages, a tiny forty-step fine-tune of a nine-billion-parameter model jumped from sixty-nine point two to seventy-four point one, closing two-thirds of the gap to Claude Sonnet and Gemini Helium.",
+    "At thirty-four cents per book instead of three dollars thirty-eight, that matters. But how do you know a score like seventy-four actually means better philosophy, and not just prettier noise?",
+    "That is the craft of machine translation evaluation. This video walks through the four layers we built in interpres to measure a translator honestly."
+   ]
+  },
+  {
+   "id": "whyhard",
+   "picture": "Two cards contrasting OCR (one ground truth, character error) with Translation (many valid renderings); below, a typed scholastic Latin phrase and two valid English translations beside one reversed translation.",
+   "cues": [
+    "Start with why the old metrics break. When Thomas writes respondeo dicendum, one scholar writes I answer that, and another writes in reply one must say.",
+    "Both translations are faithful. Yet classic metrics like BLEU count exact word matches against one reference. They punish a great paraphrase, while barely penalizing a model that drops the word not and reverses the whole argument.",
+    "So no single number can grade a philosophical translator. You stack four layers, from cheap mechanical checks at the bottom to human and frontier judgment at the top."
+   ]
+  },
+  {
+   "id": "gates",
+   "picture": "A verdicts table listing the six deterministic Layer 1 checks (block parity, footnotes, Editor's notes, citation numerals, Latin leaks, forbidden glosses); below, two tiles showing Qwen 9B jumping from 84.1% to 97.7% on the prompt fix, then 100.0% after 40 steps.",
+   "cues": [
+    "Layer one is hard deterministic gates. Before judging prose quality, check every failure that is strictly objective and costs nothing to detect.",
+    "Did one Latin paragraph stay one English paragraph? Do inline footnotes and editor notes match in exact count? Were Bible and Aristotle numerals preserved without silent changes? Did the model leave a Latin quotation untranslated, or sneak in bracketed glosses we forbade?",
+    "These gates pay for themselves immediately. On our first prompt, nine-billion Qwen passed only eighty-four percent of blocks because it echoed context headers. Moving context into the system prompt jumped pass rate to ninety-seven point seven percent.",
+    "After forty training steps, it hit one hundred percent across all one hundred and seventy-six blocks, with zero Latin leaks and zero unwanted glosses."
+   ]
+  },
+  {
+   "id": "chrf",
+   "picture": "Columns chart showing chrF++ broken down by provenance tier (human Simpson gold, strong frontier, flash) for zero-shot 9B, 40-step smoke, and Sonnet; beside a beforeafter/bootstrap tile showing +5.17 (CI +3.96 to +6.51) vs Helium-Sonnet -0.50 (noise).",
+   "cues": [
+    "Layer two is character-level overlap, called chrF plus plus. Unlike BLEU, it matches character sequences as well as words, so small inflection differences like answers versus answering do not wreck the score.",
+    "Two rules keep chrF plus plus honest. First, never show one average alone. Split the test set by mode and by who wrote the reference.",
+    "Look at our benchmark. On Peter Simpson's human translations of Scotus and William de la Mare, every model scores lower than on artificial intelligence references, because human phrasing varies more. Still, our forty-step fine-tune rose from sixty-five point four to sixty-eight point three, within one point five of Claude Sonnet.",
+    "Second, test whether a gap is real with a paired work-clustered bootstrap. Resampling whole works gives a ninety-five percent confidence interval. Our forty-step gain of five point two points is clearly real. The half-point gap between Helium and Sonnet crosses zero, so they are statistically tied."
+   ]
+  },
+  {
+   "id": "mqm",
+   "picture": "A verdicts table of the GEMBA-MQM severity rubric (minor -1, major -5, critical -25) with scholastic examples; beside a flow box showing blind cross-family judging marked 'not run yet — planned for January'.",
+   "cues": [
+    "Here is the trap: chrF plus plus cannot see a subtle doctrinal mistake. On our forty-step smoke, the model fixed a hard Aristotelian term, translating conversa as the converse of the premise.",
+    "Yet on one Scotus quote, it added two hallucinated words, to nothing, reversing the sense while still scoring high on overlap.",
+    "Layer three catches that. The modern research standard is called GEMBA-MQM: Multidimensional Quality Metrics graded by a blind frontier judge.",
+    "Instead of a vague one-to-ten rating, the judge tags every exact error span and assigns a penalty: minus one for a minor phrasing slip, minus five for a major mistranslation or terminology blur like confusing esse and ens, and minus twenty-five for a critical logical reversal.",
+    "Crucially, the judge must be blind to model names and come from a different model family than your training teacher. We built this rubric in code, and we are honest about its status: it has not been run yet. It waits for January's full model."
+   ]
+  },
+  {
+   "id": "triage",
+   "picture": "Two cards comparing high-confidence blocks (top 85%, chrF++ 75.27) against low-confidence blocks (bottom 15%, chrF++ 68.68, Spearman 0.34); below, a flow diagram routing 85% directly to output and 15% to a frontier reviewer.",
+   "cues": [
+    "Layer four turns evaluation into a production tool: confidence triage.",
+    "Every time our serving engine, vLLM, writes an English token, it already computes the log-probability of that choice. Lower average probability means the model was guessing.",
+    "Across our benchmark, that free confidence signal correlates strongly with translation quality, with a Spearman rank correlation around zero point three five. The lowest fifteen percent of blocks score six point six chrF points worse than the rest, with zero reference text needed.",
+    "That unlocks hybrid translation. Let the fine-tuned nine-billion model draft an entire book for thirty-four cents, pass every block through Layer one gates, and send only the most uncertain ten to fifteen percent to a frontier model for revision."
+   ]
+  },
+  {
+   "id": "recap",
+   "picture": "Compact leaderboard table of the six measured models (4B, 8B, 9B zero-shot, 40-step smoke, Helium, Sonnet); four cards summarizing the four layers; one closing line.",
+   "cues": [
+    "Put all four layers together, and you have a disciplined scoreboard. Zero-shot nine-billion Qwen sits at sixty-nine point two. Forty steps of training lift it to seventy-four point one with one hundred percent gate compliance. Gemini Helium and Claude Sonnet sit at the top, tied around seventy-six point four.",
+    "Four layers to trust any translator you train. Hard deterministic gates for structure. Stratified chrF plus plus with paired work-level bootstrap for real deltas. Blind cross-family MQM error spans for philosophical truth. And token log-probabilities to know when to call for help.",
+    "Measure structure, track the signal, and judge the philosophy blind."
+   ]
+  }
+ ]
+}

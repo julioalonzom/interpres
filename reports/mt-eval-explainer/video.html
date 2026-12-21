@@ -1,0 +1,174 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>How to evaluate a scholastic translation model</title>
+<link rel="stylesheet" href="engine.css">
+<div id="stage">
+
+<section class="scene" id="intro">
+  <div class="kicker">The result</div>
+  <h1>A 40-step 9B fine-tune closed two-thirds of the gap to frontier models</h1>
+  <div class="body">
+    <div class="cols" style="grid-template-columns:980px 1fr">
+      <div class="compare">
+        <div class="bar" data-value="69.23" data-cue="1"><span data-free>Qwen 3.5 9B zero-shot</span><b>69.23 chrF++</b></div>
+        <div class="bar accent" data-value="74.11" data-cue="1~jumped"><span>9B + 40-step LoRA</span><b>74.11 chrF++</b></div>
+        <div class="bar" data-value="76.17" data-cue="1~Claude"><span>Gemini Helium (blind)</span><b>76.17 chrF++</b></div>
+        <div class="bar" data-value="76.54" data-cue="1~Claude"><span>Claude Sonnet (blind)</span><b>76.54 chrF++</b></div>
+      </div>
+      <div class="stack">
+        <div class="tiles" data-cue="2">
+          <div class="tile"><small data-free>Gemini Flash (2027)</small><b>$3.38</b></div>
+          <div class="tile accent"><small>9B Modal (10×)</small><b>$0.34</b></div>
+        </div>
+        <div class="stack" data-cue="3" style="margin-top:24px">
+          <p class="label">Four evaluation layers</p>
+          <div class="chips">
+            <span class="chip"><i>1</i>Hard gates</span>
+            <span class="chip"><i>2</i>Stratified chrF++</span>
+            <span class="chip"><i>3</i>GEMBA-MQM</span>
+            <span class="chip"><i>4</i>Confidence triage</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="scene" id="whyhard">
+  <div class="kicker">The problem</div>
+  <h1>Why OCR metrics fail on scholastic translation</h1>
+  <div class="body">
+    <div class="cards" data-cue="0">
+      <div class="card"><small>Diplomatic OCR (lector)</small>One exact printed string on the page → <b>character error rate</b> works</div>
+      <div class="card accent"><small>Translation (interpres)</small>Many faithful English renderings → <b>exact-match overlap</b> breaks</div>
+    </div>
+    <div class="typed" data-cue="0~When" data-type="0~When 0$">Respondeo dicendum quod Deus non est corpus…</div>
+    <table class="verdicts" data-cue="1">
+      <tr><th>Candidate English</th><th>Overlap vs. Reference</th><th>Philosophical truth</th></tr>
+      <tr data-cue="1~Both"><td>"In reply, one must say that God is not a body."</td><td>penalized by BLEU</td><td class="ok">faithful</td></tr>
+      <tr data-cue="1~barely"><td>"I answer that God is a body." (dropped "not")</td><td>high BLEU score</td><td class="no">reversed argument</td></tr>
+    </table>
+    <p class="big push" data-cue="2" style="margin-bottom:16px">Stack 4 layers: mechanical gates at the bottom, blind judgment at the top.</p>
+  </div>
+</section>
+
+<section class="scene" id="gates">
+  <div class="kicker"><b>Layer 1</b> · Hard gates</div>
+  <h1>Catch every objective structural failure for free</h1>
+  <div class="body">
+    <table class="verdicts">
+      <tr><th>Deterministic gate</th><th>What it checks on every block</th><th>40-step 9B</th></tr>
+      <tr data-cue="1~one Latin"><td>Block parity</td><td>1 Latin paragraph stays 1 English paragraph</td><td class="ok">100.0%</td></tr>
+      <tr data-cue="1~footnotes"><td>Footnote &amp; Editor's note parity</td><td>exact count of ^[…] notes and Editor's notes</td><td class="ok">100.0%</td></tr>
+      <tr data-cue="1~numerals"><td>Citation numerals</td><td>Bible, Aristotle &amp; Summa numbers preserved</td><td class="ok">99.4%</td></tr>
+      <tr data-cue="1~untranslated"><td>Latin leak detector</td><td>no untranslated Latin quotations left behind</td><td class="ok">0.0% leaks</td></tr>
+      <tr data-cue="1~glosses"><td>No Latin glosses</td><td>zero unwanted [*term*] brackets (9,191 stripped from Summa Ia)</td><td class="ok">0.0% glosses</td></tr>
+    </table>
+    <div class="tiles push" data-cue="2" style="margin-bottom:16px">
+      <div class="tile"><small>v1 prompt (context in user)</small><b>84.1%</b></div>
+      <div class="tile" data-cue="2~ninety-seven"><small>v2 prompt (context in system)</small><b>97.7%</b></div>
+      <div class="tile accent" data-cue="3"><small>after 40 LoRA steps (176 blocks)</small><b>100.0%</b></div>
+    </div>
+  </div>
+</section>
+
+<section class="scene" id="chrf">
+  <div class="kicker"><b>Layer 2</b> · Stratified chrF++ &amp; bootstrap</div>
+  <h1>Separate human gold from AI overlap, and test significance</h1>
+  <div class="body">
+    <div class="cols" style="grid-template-columns:1020px 1fr">
+      <figure class="columns" data-cue="1" data-step=".35">
+        <figcaption>chrF++ by reference tier<small>176 blocks: 44 human gold, 44 strong, 88 flash</small></figcaption>
+        <i data-value="65.38" data-x="9B H">65.38</i>
+        <i data-value="68.34" data-x="FT H">68.34</i>
+        <i data-value="69.81" data-x="Sn H">69.81</i>
+        <i data-value="70.13" data-x="9B S">70.13</i>
+        <i data-value="75.86" data-x="FT S">75.86</i>
+        <i data-value="71.27" data-x="9B F">71.27</i>
+        <i data-value="76.95" data-x="FT F">76.95</i>
+        <footer>H = Simpson human gold · S = strong frontier · F = flash</footer>
+      </figure>
+      <div class="stack" data-cue="3">
+        <p class="label">Work-clustered 95% CI</p>
+        <table class="verdicts">
+          <tr><th>Comparison</th><th>Delta</th><th>Verdict</th></tr>
+          <tr data-cue="3~five point"><td>40-step vs. 9B</td><td>+5.17 (+3.96..+6.51)</td><td class="ok">real (146/176)</td></tr>
+          <tr data-cue="3~half-point"><td>Helium vs. Sonnet</td><td>-0.50 (-1.35..+0.47)</td><td class="dim">tied (noise)</td></tr>
+        </table>
+      </div>
+    </div>
+    <p class="note push" data-cue="2" style="margin-bottom:16px">Modes scored apart too: 128 markdown blocks and 48 plain blocks across 8 held-out works</p>
+  </div>
+</section>
+
+<section class="scene" id="mqm">
+  <div class="kicker"><b>Layer 3</b> · GEMBA-MQM error spans</div>
+  <h1>Judge philosophical accuracy with error spans, not 1-to-10 ratings</h1>
+  <div class="body">
+    <div class="cols" style="grid-template-columns:1080px 1fr">
+      <table class="verdicts" data-cue="3">
+        <tr><th>MQM severity</th><th>Weight</th><th>Scholastic example</th></tr>
+        <tr data-cue="3~minus one"><td>Minor</td><td class="dim">-1</td><td>slightly stiff phrasing; argument intact</td></tr>
+        <tr data-cue="3~minus five"><td>Major</td><td class="no">-5</td><td>blurs esse vs. ens, or drops a qualifying clause</td></tr>
+        <tr data-cue="3~twenty-five"><td>Critical</td><td class="no">-25</td><td>flips a negation or hallucinates a claim ("to nothing")</td></tr>
+      </table>
+      <div class="flow down" data-cue="2">
+        <div class="box accent">Blind A / B packet<small>model names stripped</small></div>
+        <div class="arrow" data-cue="4">cross-family judge</div>
+        <div class="box todo" data-cue="4">GEMBA-MQM run<small>not run yet — planned for January</small></div>
+      </div>
+    </div>
+    <div class="cards push" data-cue="0" style="margin-bottom:16px">
+      <div class="card accent"><small>Fixed by 40-step LoRA</small><i>altera praemissarum conversa</i> → <b>the converse of one of the premises</b></div>
+      <div class="card" data-cue="1"><small>Missed by chrF++</small>Scotus quote hallucinated <b>"to nothing"</b> despite high overlap</div>
+    </div>
+  </div>
+</section>
+
+<section class="scene" id="triage">
+  <div class="kicker"><b>Layer 4</b> · Log-probability confidence triage</div>
+  <h1>Know which paragraphs to escalate without needing a reference</h1>
+  <div class="body">
+    <p class="eq" data-cue="1">confidence(block) = mean log p(token_i | Latin, context)</p>
+    <div class="tiles" data-cue="2">
+      <div class="tile"><small>Spearman(logprob, chrF++)</small><b>0.34</b></div>
+      <div class="tile"><small>Bottom 15% confidence</small><b>68.68</b></div>
+      <div class="tile accent"><small>Top 85% confidence</small><b>75.27</b></div>
+    </div>
+    <p class="note" data-cue="2~six point">A 6.6-point quality gap spotted automatically from free vLLM token probabilities.</p>
+    <div class="flow push" data-cue="3" style="margin-bottom:16px">
+      <div class="box accent">9B fine-tune<small>$0.34 / book via vLLM</small></div>
+      <div class="arrow">Layer 1 gates + logprob</div>
+      <div class="stack">
+        <div class="box ok">Top 85% confident<small>keep draft directly</small></div>
+        <div class="box">Bottom 10% to 15%<small>escalate to frontier reviewer</small></div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section class="scene" id="recap">
+  <div class="kicker">Recap</div>
+  <h1>The scoreboard and the four layers</h1>
+  <div class="body">
+    <table class="verdicts" data-cue="0">
+      <tr><th>Model (176 public blocks / 8 works)</th><th>chrF++ ALL</th><th>Human gold</th><th>Gate pass</th></tr>
+      <tr><td data-free>Qwen 3.5 4B / Qwen 3 8B (zero-shot)</td><td>66.00 / 66.14</td><td>64.27 / 64.14</td><td class="dim">90.3% / 94.9%</td></tr>
+      <tr><td data-free>Qwen 3.5 9B (zero-shot)</td><td>69.23</td><td>65.38</td><td class="dim">97.7%</td></tr>
+      <tr><td data-free><b>Qwen 3.5 9B + 40-step LoRA smoke</b></td><td><b>74.11</b></td><td><b>68.34</b></td><td class="ok">100.0%</td></tr>
+      <tr><td>Gemini Helium / Claude Sonnet (blind)</td><td>76.17 / 76.54</td><td>69.35 / 69.81</td><td class="ok">100.0%</td></tr>
+    </table>
+    <div class="cards" data-cue="1">
+      <div class="card"><small>1 · Hard gates</small>Structure, footnotes, citations, zero leaks</div>
+      <div class="card"><small>2 · Stratified chrF++</small>Split human vs. AI + paired bootstrap CI</div>
+      <div class="card"><small>3 · GEMBA-MQM</small>Blind error spans for doctrinal truth</div>
+      <div class="card accent"><small>4 · Logprob triage</small>Escalate only the uncertain 10% to 15%</div>
+    </div>
+    <p class="closing push" data-cue="2" style="margin-bottom:16px">Measure structure, track the signal, <b>and judge the philosophy blind.</b></p>
+  </div>
+</section>
+
+</div>
+<script src="timeline.js"></script>
+<script src="engine.js"></script>
+<script>start()</script>

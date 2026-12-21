@@ -1,0 +1,6 @@
+audio/
+build/
+*.mp4
+narration.wav
+timeline.js
+captions.srt
