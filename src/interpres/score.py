@@ -27,6 +27,7 @@ from sacrebleu.metrics import CHRF
 from scipy.stats import spearmanr
 
 from interpres.text import (
+    count_editors_notes,
     count_latin_glosses,
     extract_citation_numerals,
     extract_footnotes,
@@ -52,6 +53,10 @@ def score_block(ref_rec: dict[str, Any], pred_text: str) -> dict[str, Any]:
     fn_la = len(extract_footnotes(la)) if mode == "markdown" else 0
     fn_pred = len(extract_footnotes(pred))
     footnote_parity = (fn_pred == fn_la) if mode == "markdown" else (fn_pred == 0)
+
+    ed_la = count_editors_notes(la) if mode == "markdown" else 0
+    ed_pred = count_editors_notes(pred)
+    editors_note_parity = (ed_pred == ed_la) if mode == "markdown" else (ed_pred == 0)
 
     cites_la = Counter(extract_citation_numerals(la))
     cites_pred = Counter(extract_citation_numerals(pred))
@@ -81,6 +86,7 @@ def score_block(ref_rec: dict[str, Any], pred_text: str) -> dict[str, Any]:
     gate_pass = (
         block_parity
         and footnote_parity
+        and editors_note_parity
         and not latin_leak
         and not gloss_leak
         and not loop
@@ -98,6 +104,7 @@ def score_block(ref_rec: dict[str, Any], pred_text: str) -> dict[str, Any]:
         "chrf_plain": round(seg_chrf_plain, 3),
         "block_parity": block_parity,
         "footnote_parity": footnote_parity,
+        "editors_note_parity": editors_note_parity,
         "citation_recall": round(citation_recall, 4),
         "latin_leak": latin_leak,
         "latin_leak_spans": leaks[:2],

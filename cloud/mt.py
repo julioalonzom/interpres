@@ -344,6 +344,7 @@ def _run_train(
     max_tokens_per_microbatch: int = 6144,
     grad_accum: int = 4,
     eval_every: int = 25,
+    patience: int = 3,
     save_model: bool = True,
     seed: int = 42,
     train_file: str = "/data/train.jsonl",
@@ -463,6 +464,21 @@ def _run_train(
     scheduler = torch.optim.lr_scheduler.LambdaLR(optimizer, _lr_scale)
 
     val0 = _eval_loss()
+    best_val = val0
+    best_step = 0
+    bad_checks = 0
+    stopped_early = False
+    run_dir = Path("/ckpt") / run_name
+    run_dir.mkdir(parents=True, exist_ok=True)
+
+    def _save_best() -> None:
+        if not save_model:
+            return
+        best_dir = run_dir / "best"
+        best_dir.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(best_dir)
+        tok.save_pretrained(best_dir)
+
     log: list[dict[str, Any]] = [{"step": 0, "val_loss": round(val0, 4)}]
     print(
         f"[train] {model_name} ({mode}) | trainable={trainable_params/1e6:.1f}M / {total_params/1e6:.1f}M | "
@@ -512,25 +528,43 @@ def _run_train(
                     vl = _eval_loss()
                     elapsed = time.time() - t_train
                     tps = tokens_seen / max(0.01, elapsed)
+                    improved = vl < best_val - 1e-4
+                    if improved:
+                        best_val = vl
+                        best_step = step
+                        bad_checks = 0
+                        _save_best()
+                    else:
+                        bad_checks += 1
                     entry = {
                         "step": step,
                         "train_loss": round(avg_loss, 4),
                         "val_loss": round(vl, 4),
+                        "best_val_loss": round(best_val, 4),
+                        "bad_checks": bad_checks,
                         "lr": round(scheduler.get_last_lr()[0], 7),
                         "tok_per_s": round(tps, 1),
                         "elapsed_s": round(elapsed, 1),
                     }
                     log.append(entry)
-                    print(f"  step {step:4d}/{total_steps} | train={avg_loss:.4f} val={vl:.4f} | {tps:.0f} tok/s", flush=True)
+                    print(
+                        f"  step {step:4d}/{total_steps} | train={avg_loss:.4f} val={vl:.4f} "
+                        f"(best={best_val:.4f}@{best_step}, bad={bad_checks}/{patience}) | {tps:.0f} tok/s",
+                        flush=True,
+                    )
+                    if patience > 0 and bad_checks >= patience and step < total_steps:
+                        stopped_early = True
+                        print(f"[early-stop] val_loss did not improve for {bad_checks} consecutive checks; stopping at step {step}.", flush=True)
+                        break
                 if step >= total_steps:
                     break
+        if stopped_early:
+            break
 
     train_s = time.time() - t_train
     peak_gb = torch.cuda.max_memory_allocated() / (1024**3)
     gpu_name = torch.cuda.get_device_name(0)
 
-    run_dir = Path("/ckpt") / run_name
-    run_dir.mkdir(parents=True, exist_ok=True)
     summary = {
         "run_name": run_name,
         "model": model_name,
@@ -543,6 +577,9 @@ def _run_train(
         "val_examples": len(val_ex),
         "pad_waste_pct": round(pad_waste * 100, 2),
         "steps": step,
+        "best_step": best_step,
+        "stopped_early": stopped_early,
+        "patience": patience,
         "tokens_seen": tokens_seen,
         "sup_tokens_seen": sup_tokens_seen,
         "load_s": round(load_s, 1),
@@ -551,14 +588,23 @@ def _run_train(
         "tok_per_s": round(tokens_seen / max(0.01, train_s), 1),
         "peak_vram_gb": round(peak_gb, 2),
         "val_loss_start": log[0]["val_loss"],
+        "val_loss_best": round(best_val, 4),
         "val_loss_end": log[-1]["val_loss"],
         "log": log,
     }
     (run_dir / "log.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
 
     if save_model:
+        # Merge & export the best checkpoint (if saved and earlier than final step) or final weights
         out_model = run_dir / "model"
-        if mode == "lora":
+        best_dir = run_dir / "best"
+        if mode == "lora" and best_dir.exists() and best_step > 0 and best_step < step:
+            from peft import PeftModel
+            base_m = model.unload()
+            best_peft = PeftModel.from_pretrained(base_m, best_dir)
+            merged = best_peft.merge_and_unload()
+            merged.save_pretrained(out_model)
+        elif mode == "lora":
             merged = model.merge_and_unload()
             merged.save_pretrained(out_model)
         else:
@@ -582,6 +628,7 @@ def _train_a100(
     max_tokens_per_microbatch: int = 6144,
     grad_accum: int = 4,
     eval_every: int = 25,
+    patience: int = 3,
     save_model: bool = True,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -597,6 +644,7 @@ def _train_a100(
         max_tokens_per_microbatch=max_tokens_per_microbatch,
         grad_accum=grad_accum,
         eval_every=eval_every,
+        patience=patience,
         save_model=save_model,
         seed=seed,
     )
@@ -615,6 +663,7 @@ def _train_h200(
     max_tokens_per_microbatch: int = 8192,
     grad_accum: int = 4,
     eval_every: int = 25,
+    patience: int = 3,
     save_model: bool = True,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -630,6 +679,7 @@ def _train_h200(
         max_tokens_per_microbatch=max_tokens_per_microbatch,
         grad_accum=grad_accum,
         eval_every=eval_every,
+        patience=patience,
         save_model=save_model,
         seed=seed,
     )
@@ -718,15 +768,16 @@ def train(
     model: str = "Qwen/Qwen3.5-9B",
     name: str = "ft1",
     mode: str = "lora",
-    gpu: str = "a100",
+    gpu: str = "h200",
     lora_r: int = 32,
-    lr: float = 2e-4,
-    epochs: float = 1.5,
-    max_tokens_mb: int = 6144,
+    lr: float = 1e-4,
+    epochs: float = 2.0,
+    max_tokens_mb: int = 8192,
     grad_accum: int = 4,
     eval_every: int = 50,
+    patience: int = 3,
 ) -> None:
-    """Full fine-tuning run (merged checkpoint saved on Modal volume /ckpt/<name>/model)."""
+    """Full fine-tuning run with val-loss early stopping & best-checkpoint merging."""
     fn = _train_h200 if gpu.lower() == "h200" else _train_a100
     res = fn.remote(
         model,
@@ -739,6 +790,7 @@ def train(
         max_tokens_per_microbatch=max_tokens_mb,
         grad_accum=grad_accum,
         eval_every=eval_every,
+        patience=patience,
         save_model=True,
     )
     print(json.dumps(res, indent=2))

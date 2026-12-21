@@ -26,6 +26,7 @@ from interpres.prompts import build_messages
 from interpres.sources import SourceWork, load_sources
 from interpres.text import (
     clean_markdown,
+    count_editors_notes,
     count_latin_glosses,
     extract_footnotes,
     find_latin_leaks,
@@ -137,8 +138,8 @@ def _extract_work_blocks(
 
         prev_la_clean: str | None = None
         for idx, (la_raw, en_raw) in enumerate(zip(la_blocks, en_blocks)):
-            la_md = clean_markdown(la_raw, strip_glosses=False)
-            en_no_links = clean_markdown(en_raw, strip_glosses=False)
+            la_md = clean_markdown(la_raw, strip_glosses=False, is_english=False)
+            en_no_links = clean_markdown(en_raw, strip_glosses=False, is_english=True)
             en_md, n_gloss = strip_latin_glosses(en_no_links)
             stats["glosses_stripped"] += n_gloss
 
@@ -167,6 +168,11 @@ def _extract_work_blocks(
             fn_en = len(extract_footnotes(en_md))
             if fn_la != fn_en:
                 stats["blocks_filtered_fn_mismatch"] += 1
+                continue
+
+            # Pre-flight Editor's note parity gate (prevents training on hallucinated/asymmetric notes)
+            if count_editors_notes(la_md) != count_editors_notes(en_md):
+                stats["blocks_filtered_editors_note_mismatch"] += 1
                 continue
 
             # Guard: verify gloss stripper left zero [*...*] glosses

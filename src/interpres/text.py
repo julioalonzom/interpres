@@ -15,6 +15,14 @@ import re
 
 # Vetera Novis internal citation links: [[display text|work:locus]] or [[display]]
 _WIKI_LINK_RE = re.compile(r"\[\[([^\]|]+)(?:\|[^\]]+)?\]\]")
+# Vatican-edition double-parentheses used as quote marks: ((...)) -> "..."
+_DOUBLE_PARENS_RE = re.compile(r"\(\(([^()]+)\)\)")
+# Simpson inline paragraph-number cross-refs & Vatican editorial tags not present in Latin
+_SIMPSON_REF_RE = re.compile(
+    r"\s*\[(?:nn?\.\s*\d+(?:[-–,;\s]+\d+)*|\*Interpolation\*|\*Interpolated\*\s*\*text\*|"
+    r"\*Note\*\s*(?:\*added\*\s*)?\*by\*\s*\*Scotus\*)\]"
+)
+_EDITORS_NOTE_RE = re.compile(r"\bEditor['’]s\s+note\b", re.IGNORECASE)
 
 # Bracketed italic Latin glosses like " [*ratio*]", " [*esse*]", " [*per se*]".
 # Explicitly excludes footnotes (preceded by '^') and Markdown links (followed by '(').
@@ -219,9 +227,49 @@ def to_plain(text: str) -> str:
     return s.strip()
 
 
-def clean_markdown(text: str, *, strip_glosses: bool = False) -> str:
-    """Normalize a Markdown block for training/eval (strip wiki links, optional glosses)."""
+def count_editors_notes(text: str) -> int:
+    """Count explicit ``Editor's note`` editorial footnotes in a block."""
+    return len(_EDITORS_NOTE_RE.findall(text))
+
+
+def normalize_inline_breaks(text: str) -> str:
+    """Collapse hard PDF single-line wraps inside a single paragraph block into spaces.
+
+    Preserves list-item/heading line boundaries if any remain inside a chunk.
+    """
+    lines = [ln.strip() for ln in text.split("\n")]
+    out: list[str] = []
+    for ln in lines:
+        if not ln:
+            continue
+        if out and not re.match(r"^(?:[-*+#>]|\d+\.)\s+", ln):
+            out[-1] = out[-1] + " " + ln
+        else:
+            out.append(ln)
+    return "\n".join(out)
+
+
+def normalize_source_quirks(text: str, *, is_english: bool = False) -> str:
+    """Normalize corpus-specific formatting quirks without altering translation wording.
+
+    - Collapses single intra-paragraph hard PDF line wraps into spaces (e.g. Simpson Ordinatio).
+    - Converts Vatican-edition double-parentheses ``((...))`` to standard quotes ``"..."``.
+    - Removes Simpson-specific inline cross-reference tags (``[n.466]``, ``[*Interpolation*]``)
+      from English targets so the model learns his translation style, not his PDF annotations.
+    """
+    s = normalize_inline_breaks(text)
+    s = _DOUBLE_PARENS_RE.sub(r'"\1"', s)
+    if is_english:
+        s = _SIMPSON_REF_RE.sub("", s)
+    s = re.sub(r"  +", " ", s)
+    s = re.sub(r" ([.,;:?!])", r"\1", s)
+    return s.strip()
+
+
+def clean_markdown(text: str, *, strip_glosses: bool = False, is_english: bool = False) -> str:
+    """Normalize a Markdown block for training/eval (strip wiki links, quirks, optional glosses)."""
     s = strip_wiki_links(text).replace("\r\n", "\n").replace("\r", "\n")
+    s = normalize_source_quirks(s, is_english=is_english)
     if strip_glosses:
         s, _ = strip_latin_glosses(s)
     return s.strip()

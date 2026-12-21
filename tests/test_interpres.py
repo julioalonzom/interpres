@@ -160,3 +160,20 @@ def test_score_block_gates():
     dropped_fn = score_block(ref, "I answer that God is the first being, as is clear in Book 12, ch. 7.")
     assert dropped_fn["footnote_parity"] is False
     assert dropped_fn["gate_pass"] is False
+
+    halluc_ed = score_block(
+        ref,
+        "I answer that God is the first being, as is clear in Book 12, ch. 7.^[1. Editor's note: Metaph. XII.]",
+    )
+    assert halluc_ed["editors_note_parity"] is False
+    assert halluc_ed["gate_pass"] is False
+
+
+def test_ordinatio_quirk_normalization():
+    from interpres.text import clean_markdown
+
+    la = "Probatio: ((Natura non deficit in necessariis)), ut\ndicit Philosophus."
+    en = "Proof: To the second [n.466] it can be\nsaid [*Interpolation*] that nature does not fail."
+    assert clean_markdown(la, is_english=False) == 'Probatio: "Natura non deficit in necessariis", ut dicit Philosophus.'
+    assert clean_markdown(en, is_english=True) == "Proof: To the second it can be said that nature does not fail."
+

@@ -11,7 +11,7 @@ Scholastic Latin-to-English machine translation: provenance-gated dataset pipeli
 - **Two explicit output modes:**
   - `markdown` (Vetera Novis house style): 1:1 block alignment, Markdown emphasis, inline footnotes (`^[...]`) in exact document order, preserved printed citation numerals, translated embedded quotations, **zero bracketed Latin glosses** (`[*term*]`).
   - `plain`: clean plain prose with Markdown markup, footnotes, and glosses stripped—useful for any downstream plain-text Latin translation workload.
-- **Embarrassingly parallel discourse context:** Each block receives only a capped trailing slice (~600 chars) of the *preceding Latin paragraph* in the system message (never the preceding English). This preserves pronoun/argument continuity while allowing vLLM to batch every paragraph of a book in parallel without echoing headers or translating context.
+- **Embarrassingly parallel discourse context:** Each block receives only a capped trailing slice (~600 chars) of the *preceding Latin paragraph* in the system message (never the preceding English). This preserves pronoun/argument continuity while allowing vLLM to batch every paragraph of a book in parallel without echoing headers or translating context *(accepted tradeoff: risks minor term drift across paragraphs in exchange for 100% parallel vLLM batching; noted for potential future revision)*.
 - **Fail-closed provenance & rights (`sources.toml`):**
   - Explicit tiers (`human_open`, `frontier_strong`, `frontier_flash`, `contributor_frontier`, `excluded`).
   - Weak-model drafts (Haiku / DeepSeek) and archaic public-domain translations (Benziger *Summa*) are explicitly excluded.
@@ -25,29 +25,32 @@ Built declaratively from [`sources.toml`](sources.toml) via `uv run interpres fe
 
 | Split | Blocks | Latin words | English words | Modes (`markdown` / `plain`) | Provenance mix |
 |---|---:|---:|---:|---|---|
-| `train` | 31,326 | 4,199,936 | 5,738,348 | 25,060 / 6,266 | `human_open` 1,698 · `frontier_strong` 6,617 · `frontier_flash` 13,031 · `contributor_frontier` 9,980 |
-| `val` | 1,006 | 134,874 | 185,014 | 805 / 201 | Stratified across all training works |
-| `test` (full) | 4,084 | 478,548 | 658,467 | 4,084 / 0 | 10 held-out works (2 completely unseen authors/works) |
-| **`test_bench`** (public) | **176** | **15,570** | **21,927** | **128 / 48** | **8 public-license works** (`human_open` 44 · `frontier_strong` 44 · `frontier_flash` 88) |
+| `train` | 31,325 | 4,204,342 | 5,743,492 | 25,059 / 6,266 | `human_open` 1,698 · `frontier_strong` 6,617 · `frontier_flash` 13,030 · `contributor_frontier` 9,980 |
+| `val` | 1,006 | 134,874 | 184,978 | 805 / 201 | Stratified across all training works |
+| `test` (full) | 4,084 | 478,548 | 658,359 | 4,084 / 0 | 10 held-out works (2 completely unseen authors/works) |
+| **`test_bench`** (public) | **176** | **15,570** | **21,904** | **128 / 48** | **8 public-license works** (`human_open` 44 · `frontier_strong` 44 · `frontier_flash` 88) |
 
-*Data cleaning:* 9,491 inline Latin glosses (`[*term*]`) stripped automatically across targets (9,191 in *Summa Prima Pars*, 112 in *Ordinatio*, 109 in Poinsot, 79 in Cajetan); Vetera Novis internal wiki links (`[[display|slug]]`) unwrapped to plain display text; 26 author-repeated train paragraphs overlapping test purged before the fail-closed leak gate.
+*Data cleaning:* 9,491 inline Latin glosses (`[*term*]`) stripped automatically across targets (9,191 in *Summa Prima Pars*, 112 in *Ordinatio*, 109 in Poinsot, 79 in Cajetan); Vetera Novis internal wiki links (`[[display|slug]]`) unwrapped to plain display text; hard PDF single-line wraps, Vatican `((...))` double-parentheses, and Simpson editorial tags (`[n.466]`, `[*Interpolation*]`) normalized; `Editor's note` parity enforced in both data build and scoring; 26 author-repeated train paragraphs overlapping test purged before the fail-closed leak gate.
 
 ## Benchmarks (`test_bench`, 176 blocks / 8 public works)
 
-All models served in `bfloat16` via vLLM on Modal (`temperature=0`, `enable_thinking=False` for Qwen3/3.5, `language_model_only=True` for Qwen3.5). Evaluated with `interpres score` (Layer 1 deterministic gates + Layer 2 `chrF++` + log-probability triage) and paired work-clustered bootstrap (`bench/paired.py`).
+Open models served in `bfloat16` via vLLM on Modal (`temperature=0`, `enable_thinking=False` for Qwen3/3.5, `language_model_only=True` for Qwen3.5). Frontier baselines (`Claude Sonnet 5.5` and `Gemini Helium`) ran strictly blind on `test_bench_blind.jsonl` (zero access to references). Evaluated with `interpres score` (Layer 1 deterministic gates + Layer 2 `chrF++` + log-probability triage) and paired work-clustered bootstrap (`bench/paired.py`).
 
-| Model | GPU | `chrF++` (ALL) | `markdown` (128) | `plain` (48) | Human gold (`human_open`, 44) | `gate_pass` | `fn` parity | `cite` recall | Latin leak | Speed (out tok/s) |
+| Model | Route / GPU | `chrF++` (ALL) | `markdown` (128) | `plain` (48) | Human gold (`human_open`, 44) | `gate_pass` | `fn` parity | `cite` recall | Latin leak | Speed (out tok/s) |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| `Unbabel/Tower-Plus-9B` (zero-shot, v1 prompt) | L40S | 65.62 | 65.35 | 66.36 | 63.91 | 84.1% | 90.3% | 92.9% | 0.6% | 769 |
-| `Qwen/Qwen3.5-4B` (zero-shot, v2 prompt) | A10 | 65.90 | 65.14 | 67.90 | 63.93 | 90.3% | 95.5% | 95.5% | 4.5% | 959 |
-| `Qwen/Qwen3-8B` (zero-shot, v2 prompt) | L40S | 66.04 | 65.61 | 67.18 | 63.81 | 94.9% | 99.4% | 95.5% | 2.8% | 1,798 |
-| `Qwen/Qwen3.5-9B` (zero-shot, v2 prompt) | L40S | 69.13 | 69.13 | 69.12 | 65.06 | 97.7% | 97.7% | 92.0% | 0.0% | 1,480 |
-| **`Qwen/Qwen3.5-9B` + 40-step LoRA smoke** (<5% of 1 epoch) | L40S | **73.99** | **73.93** | **74.14** | **67.95** | **100.0%** | **100.0%** | **99.4%** | **0.0%** | 1,314 |
+| `Unbabel/Tower-Plus-9B` (zero-shot, v1 prompt) | Modal L40S | 65.62 | 65.35 | 66.36 | 63.91 | 84.1% | 90.3% | 92.9% | 0.6% | 769 |
+| `Qwen/Qwen3.5-4B` (zero-shot, v2 prompt) | Modal A10 | 66.00 | 65.24 | 68.02 | 64.27 | 90.3% | 95.5% | 95.5% | 4.5% | 959 |
+| `Qwen/Qwen3-8B` (zero-shot, v2 prompt) | Modal L40S | 66.14 | 65.70 | 67.30 | 64.14 | 94.9% | 99.4% | 95.5% | 2.8% | 1,798 |
+| `Qwen/Qwen3.5-9B` (zero-shot, v2 prompt) | Modal L40S | 69.23 | 69.23 | 69.24 | 65.38 | 97.7% | 97.7% | 92.0% | 0.0% | 1,480 |
+| **`Qwen/Qwen3.5-9B` + 40-step LoRA smoke** (<5% of 1 ep) | Modal L40S | **74.11** | **74.05** | **74.27** | **68.34** | **100.0%** | **100.0%** | **99.4%** | **0.0%** | 1,314 |
+| `Gemini Helium` (blind frontier target) | Frontier | 76.17 | 75.90 | 76.86 | 69.35 | 100.0% | 100.0% | 100.0% | 0.0% | — |
+| `Claude Sonnet 5.5` (blind frontier target) | Frontier | 76.54 | 76.46 | 76.74 | 69.81 | 100.0% | 100.0% | 100.0% | 0.0% | — |
 
 *Key statistical findings (work-clustered 95% bootstrap CIs via `bench/paired.py`):*
+- **Frontier targets:** `Claude Sonnet 5.5` (`76.54`) and `Gemini Helium` (`76.17`) are statistically tied (`-0.50 chrF++`, 95% CI `[-1.35, +0.47]`, inside noise), both hitting `100.0%` gate pass and `100.0%` citation recall. *(Provenance note: Torquemada references were originally drafted by Sonnet 5.5; `human_open` Simpson references are independent of all LLMs.)*
 - **Base model selection:** Zero-shot `Qwen/Qwen3.5-9B` significantly beats `Qwen3.5-4B` (`+3.33 chrF++`, 95% CI `[+1.36, +5.87]`), `Qwen3-8B` (`+4.21`, `[+1.73, +6.63]`), and `Tower-Plus-9B` (`+2.90`, `[+1.45, +4.45]`).
-- **40-step LoRA smoke (~$0.50 on A100-80GB):** Gains **`+5.17 chrF++`** (`[+3.96, +6.51]`, better on 146/176 blocks and on all 8/8 works, including unseen Aquinas *Posterior Analytics* `+8.52` and unseen John of St. Thomas *De Anima* `+5.68`), reaching **100.0% deterministic gate pass** (`100.0%` block parity, `100.0%` footnote parity, `99.4%` citation numeral recall, `0.0%` Latin leaks, `0.0%` gloss leaks, `0.0%` loops).
-- **Log-probability triage:** `Spearman(mean_logprob, chrF++) = +0.34..+0.36` (`p < 1e-4`); the bottom-15% lowest-confidence blocks average **~6.6 chrF++ lower** than the top 85% (`68.58` vs `75.14` on the 40-step smoke), giving a free uncertainty signal for selective frontier-model revision.
+- **40-step LoRA smoke (~$0.50 on A100-80GB):** Closes **~65% of the entire zero-shot gap to Claude Sonnet 5.5 and Gemini Helium** (`69.23 → 74.11` vs `76.17 / 76.54`), reaching **100.0% deterministic gate pass** and landing within **1.0–1.5 chrF++** of both frontier models on pure human Simpson gold (`68.34` vs `69.35 / 69.81`) and within **1.0–1.8 chrF++** on unseen works (*Posterior Analytics* `76.62` vs Sonnet `77.64`; Poinsot *De Anima* `75.68` vs Helium `77.17`).
+- **Log-probability triage:** `Spearman(mean_logprob, chrF++) = +0.34..+0.36` (`p < 1e-4`); the bottom-15% lowest-confidence blocks average **~6.6 chrF++ lower** than the top 85% (`68.68` vs `75.27` on the 40-step smoke), giving a free uncertainty signal for selective frontier-model revision.
 - **Caveat:** `chrF++` measures surface/morphological agreement, not deep philosophical fidelity. Layer 3 blind cross-family `GEMBA-MQM` judging (`src/interpres/judge.py`) and human spot-checks remain required before declaring a production model.
 
 ## Training & Serving Economics (Measured on Modal)
