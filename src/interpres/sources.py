@@ -15,7 +15,9 @@ from pathlib import Path
 import tomllib
 
 VALID_TIERS = (
+    "human_expert",          # Original translation by a domain-expert human scholar/friar (e.g. spiritual_hedgehog)
     "human_open",            # Open-license human scholarly translations (e.g. Peter Simpson)
+    "human_verified",        # AI-drafted translation corrected & verified by a domain-expert human (e.g. spiritual_hedgehog)
     "contributor_frontier",  # Contributor-curated Opus/Sonnet translations (website-only permission)
     "frontier_strong",       # CC0/CC-BY Vetera Novis works by Claude Sonnet / GPT-6.1 Sol + ROOT
     "frontier_flash",        # CC0/CC-BY Vetera Novis works by Gemini 3.8 Flash (+ Sonnet/QA)
@@ -41,6 +43,7 @@ class SourceWork:
     local_path: str | None = None
     test_fraction_tail: float = 0.0    # For split="mixed": deterministic tail holdout fraction
     test_section_slugs: tuple[str, ...] = field(default_factory=tuple)
+    include_section_slugs: tuple[str, ...] = field(default_factory=tuple)  # Optional whitelist of specific sections
     val_fraction_tail: float = 0.03    # Tail of non-test sections reserved for val
     notes: str = ""
 
@@ -79,6 +82,7 @@ def load_sources(path: Path) -> list[SourceWork]:
             local_path=entry.get("local_path"),
             test_fraction_tail=float(entry.get("test_fraction_tail", 0.0)),
             test_section_slugs=tuple(entry.get("test_section_slugs") or ()),
+            include_section_slugs=tuple(entry.get("include_section_slugs") or ()),
             val_fraction_tail=float(entry.get("val_fraction_tail", 0.03)),
             notes=entry.get("notes", ""),
         )

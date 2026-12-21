@@ -44,9 +44,10 @@ vllm_image = (
     .add_local_python_source("interpres")
 )
 
-# Training image: lightweight PyTorch + Transformers 5 + PEFT + flash-linear-attention
+# Training image: CUDA 13.0.3 devel (matches torch 2.13.0) + compiled causal-conv1d (SM90 Hopper)
 train_image = (
-    modal.Image.debian_slim(python_version="3.12")
+    modal.Image.from_registry("nvidia/cuda:13.0.3-devel-ubuntu24.04", add_python="3.12")
+    .apt_install("git", "ninja-build")
     .pip_install(
         "torch==2.13.0",
         "transformers==5.19.0",
@@ -54,11 +55,24 @@ train_image = (
         "peft>=0.15.0",
         "kernels",
         "flash-linear-attention",
+        "packaging",
+        "wheel",
+        "setuptools",
         "numpy>=2.0.0",
         "sacrebleu>=2.5.0",
         "scipy>=1.14.0",
     )
-    .env({"HF_HOME": "/hf", "TOKENIZERS_PARALLELISM": "false"})
+    .run_commands(
+        "which g++ || (apt-get update && apt-get install -y g++)",
+        "CC=gcc CXX=g++ TORCH_CUDA_ARCH_LIST='9.0' MAX_JOBS=8 CAUSAL_CONV1D_FORCE_BUILD=TRUE "
+        "pip install --no-build-isolation causal-conv1d==1.7.0 && "
+        "python -c 'import causal_conv1d; print(\"CAUSAL_CONV1D_OK:\", causal_conv1d.__version__)'",
+    )
+    .env({
+        "HF_HOME": "/hf",
+        "TOKENIZERS_PARALLELISM": "false",
+        "PYTORCH_CUDA_ALLOC_CONF": "expandable_segments:True",
+    })
     .add_local_python_source("interpres")
 )
 
@@ -331,20 +345,102 @@ def _collate(batch: list[dict[str, list[int]]], pad_id: int) -> dict[str, Any]:
     }
 
 
+def _parse_tier_weights(spec: str) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for part in spec.split(","):
+        part = part.strip()
+        if not part:
+            continue
+        k, v = part.split("=", 1)
+        out[k.strip()] = float(v.strip())
+    return out
+
+
+def _apply_tier_weights(records: list[dict[str, Any]], weights: dict[str, float], seed: int) -> list[dict[str, Any]]:
+    """Deterministic tier upsampling/subsampling without mutating data/train.jsonl."""
+    if not weights:
+        return list(records)
+    rng = random.Random(seed)
+    by_tier: dict[str, list[dict[str, Any]]] = {}
+    for r in records:
+        by_tier.setdefault(r.get("tier", "unknown"), []).append(r)
+    out: list[dict[str, Any]] = []
+    for tier, rows in sorted(by_tier.items()):
+        w = weights.get(tier, 1.0)
+        if w <= 0:
+            continue
+        rows = list(rows)
+        rng.shuffle(rows)
+        full = int(w)
+        frac = w - full
+        for _ in range(full):
+            out.extend(rows)
+        if frac > 0:
+            k = max(1, round(len(rows) * frac))
+            out.extend(rows[:k])
+    rng.shuffle(out)
+    return out
+
+
+def _supervised_chunked_loss(
+    model: Any,
+    input_ids: Any,
+    attention_mask: Any,
+    labels: Any,
+    *,
+    chunk_size: int = 1024,
+) -> Any:
+    """Compute exact causal-LM cross-entropy ONLY on supervised (labels != -100) tokens in chunks.
+
+    For translation SFT where ~69% of tokens are prompt/padding (-100) and Qwen3.5's vocab is
+    248,320, computing lm_head + CE only on the ~31% supervised hidden states cuts lm_head FLOPs
+    by ~3x and eliminates the ~10 GB fp32 logits allocation while preserving exact gradients.
+    """
+    import torch
+    import torch.nn.functional as F
+
+    base = model.get_base_model() if hasattr(model, "get_base_model") else model
+    backbone = base.model
+    lm_head = base.lm_head
+
+    out = backbone(input_ids=input_ids, attention_mask=attention_mask, use_cache=False)
+    hidden = out.last_hidden_state[:, :-1, :].contiguous()  # [B, T-1, H]
+    shift_labels = labels[:, 1:].contiguous()               # [B, T-1]
+
+    mask = shift_labels != -100
+    sup_hidden = hidden[mask]                               # [N_sup, H]
+    sup_labels = shift_labels[mask]                         # [N_sup]
+    n_sup = sup_labels.numel()
+    if n_sup == 0:
+        return hidden.sum() * 0.0
+
+    total_loss = torch.zeros((), device=hidden.device, dtype=torch.float32)
+    for start in range(0, n_sup, chunk_size):
+        h_chunk = sup_hidden[start : start + chunk_size]
+        y_chunk = sup_labels[start : start + chunk_size]
+        logits_chunk = lm_head(h_chunk).float()
+        total_loss = total_loss + F.cross_entropy(logits_chunk, y_chunk, reduction="sum")
+    return total_loss / n_sup
+
+
 def _run_train(
     model_name: str,
     run_name: str,
     *,
     mode: str = "lora",
     lora_r: int = 32,
-    lr: float = 2e-4,
-    epochs: float = 1.0,
+    lr: float = 1.5e-4,
+    epochs: float = 1.5,
     max_steps: int = 0,
     max_len: int = 2048,
-    max_tokens_per_microbatch: int = 6144,
+    max_tokens_per_microbatch: int = 14336,
     grad_accum: int = 4,
-    eval_every: int = 25,
+    eval_every: int = 50,
     patience: int = 3,
+    tier_weights: str = "",
+    max_minutes: float = 0.0,
+    grad_ckpt: bool = True,
+    verify_loss: bool = False,
     save_model: bool = True,
     seed: int = 42,
     train_file: str = "/data/train.jsonl",
@@ -375,7 +471,8 @@ def _run_train(
         model = AutoModelForCausalLM.from_pretrained(model_name, **load_kwargs)
 
     model.config.use_cache = False
-    model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
+    if grad_ckpt:
+        model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     if mode == "lora":
         from peft import LoraConfig, get_peft_model
@@ -403,12 +500,15 @@ def _run_train(
     total_params = sum(p.numel() for p in model.parameters())
     load_s = time.time() - t0
 
-    # Tokenize train & val (for smoke runs with max_steps > 0, cap tokenization for speed)
+    # Tokenize train & val (applying optional provenance tier weights)
     t_tok = time.time()
     raw_train = [json.loads(ln) for ln in Path(train_file).read_text(encoding="utf-8").splitlines() if ln.strip()]
     raw_val = [json.loads(ln) for ln in Path(val_file).read_text(encoding="utf-8").splitlines() if ln.strip()]
+    tw = _parse_tier_weights(tier_weights)
+    if tw:
+        raw_train = _apply_tier_weights(raw_train, tw, seed)
     if max_steps > 0:
-        cap_train = min(len(raw_train), max(1500, max_steps * grad_accum * 16))
+        cap_train = min(len(raw_train), max(2000, max_steps * grad_accum * 24))
         random.Random(seed).shuffle(raw_train)
         raw_train = raw_train[:cap_train]
         raw_val = raw_val[:200]
@@ -419,15 +519,27 @@ def _run_train(
 
     # Measure packing efficiency
     sample_batches = _make_length_bucketed_batches(
-        train_ex, max_tokens_per_batch=max_tokens_per_microbatch, seed=seed
+        train_ex, max_tokens_per_batch=max_tokens_per_microbatch, max_seqs_per_batch=32, seed=seed
     )
     non_pad = sum(len(x["input_ids"]) for b in sample_batches for x in b)
     padded_total = sum(((max(len(x["input_ids"]) for x in b) + 7) // 8) * 8 * len(b) for b in sample_batches)
     pad_waste = 1.0 - (non_pad / max(1, padded_total))
 
     val_batches = _make_length_bucketed_batches(
-        val_ex, max_tokens_per_batch=max_tokens_per_microbatch, seed=0, shuffle_buckets=False
+        val_ex, max_tokens_per_batch=max_tokens_per_microbatch, max_seqs_per_batch=32, seed=0, shuffle_buckets=False
     )
+
+    # Optional mathematical equivalence check on 1 tiny batch
+    if verify_loss and val_batches:
+        c0 = _collate(val_batches[0][:2], tok.pad_token_id)
+        c0 = {k: v.cuda(non_blocking=True) for k, v in c0.items()}
+        with torch.inference_mode(), torch.amp.autocast("cuda", dtype=torch.bfloat16):
+            ref_l = float(model(**c0).loss.item())
+            chk_l = float(_supervised_chunked_loss(model, c0["input_ids"], c0["attention_mask"], c0["labels"]).item())
+        diff = abs(ref_l - chk_l)
+        print(f"[verify_loss] standard={ref_l:.5f} chunked={chk_l:.5f} diff={diff:.6f}", flush=True)
+        if diff > 5e-3:
+            raise RuntimeError(f"Chunked CE loss mismatch: standard={ref_l} vs chunked={chk_l}")
 
     def _eval_loss() -> float:
         model.eval()
@@ -437,9 +549,9 @@ def _run_train(
             for vb in val_batches:
                 c = _collate(vb, tok.pad_token_id)
                 c = {k: v.cuda(non_blocking=True) for k, v in c.items()}
-                out = model(**c)
-                n_sup = int((c["labels"] != -100).sum().item())
-                tot_loss += float(out.loss.item()) * n_sup
+                l_val = _supervised_chunked_loss(model, c["input_ids"], c["attention_mask"], c["labels"])
+                n_sup = int((c["labels"][:, 1:] != -100).sum().item())
+                tot_loss += float(l_val.item()) * n_sup
                 tot_toks += n_sup
         model.train()
         return tot_loss / max(1, tot_toks)
@@ -478,6 +590,11 @@ def _run_train(
         best_dir.mkdir(parents=True, exist_ok=True)
         model.save_pretrained(best_dir)
         tok.save_pretrained(best_dir)
+        (run_dir / "progress.json").write_text(
+            json.dumps({"best_step": best_step, "best_val_loss": round(best_val, 4), "log": log}, indent=2),
+            encoding="utf-8",
+        )
+        ckpt_vol.commit()
 
     log: list[dict[str, Any]] = [{"step": 0, "val_loss": round(val0, 4)}]
     print(
@@ -499,19 +616,19 @@ def _run_train(
 
     while step < total_steps:
         batches = _make_length_bucketed_batches(
-            train_ex, max_tokens_per_batch=max_tokens_per_microbatch, seed=seed + epoch_idx
+            train_ex, max_tokens_per_batch=max_tokens_per_microbatch, max_seqs_per_batch=32, seed=seed + epoch_idx
         )
         epoch_idx += 1
         for b in batches:
             c = _collate(b, tok.pad_token_id)
             c = {k: v.cuda(non_blocking=True) for k, v in c.items()}
             with torch.amp.autocast("cuda", dtype=torch.bfloat16):
-                out = model(**c)
-                loss = out.loss / grad_accum
+                raw_l = _supervised_chunked_loss(model, c["input_ids"], c["attention_mask"], c["labels"])
+                loss = raw_l / grad_accum
             loss.backward()
-            running_loss += float(out.loss.item())
+            running_loss += float(raw_l.item())
             tokens_seen += int(c["attention_mask"].sum().item())
-            sup_tokens_seen += int((c["labels"] != -100).sum().item())
+            sup_tokens_seen += int((c["labels"][:, 1:] != -100).sum().item())
             micro_in_step += 1
 
             if micro_in_step == grad_accum:
@@ -524,7 +641,8 @@ def _run_train(
                 running_loss = 0.0
                 micro_in_step = 0
 
-                if step % eval_every == 0 or step == total_steps:
+                hit_time = max_minutes > 0 and ((time.time() - t_train) / 60.0) >= max_minutes
+                if step % eval_every == 0 or step == total_steps or hit_time:
                     vl = _eval_loss()
                     elapsed = time.time() - t_train
                     tps = tokens_seen / max(0.01, elapsed)
@@ -552,6 +670,10 @@ def _run_train(
                         f"(best={best_val:.4f}@{best_step}, bad={bad_checks}/{patience}) | {tps:.0f} tok/s",
                         flush=True,
                     )
+                    if hit_time:
+                        stopped_early = True
+                        print(f"[budget-cap] reached max_minutes={max_minutes}; stopping cleanly at step {step}.", flush=True)
+                        break
                     if patience > 0 and bad_checks >= patience and step < total_steps:
                         stopped_early = True
                         print(f"[early-stop] val_loss did not improve for {bad_checks} consecutive checks; stopping at step {step}.", flush=True)
@@ -621,14 +743,17 @@ def _train_a100(
     run_name: str,
     mode: str = "lora",
     lora_r: int = 32,
-    lr: float = 2e-4,
-    epochs: float = 1.0,
+    lr: float = 1.5e-4,
+    epochs: float = 1.5,
     max_steps: int = 0,
     max_len: int = 2048,
-    max_tokens_per_microbatch: int = 6144,
+    max_tokens_per_microbatch: int = 10240,
     grad_accum: int = 4,
-    eval_every: int = 25,
+    eval_every: int = 50,
     patience: int = 3,
+    tier_weights: str = "",
+    max_minutes: float = 0.0,
+    verify_loss: bool = False,
     save_model: bool = True,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -645,6 +770,9 @@ def _train_a100(
         grad_accum=grad_accum,
         eval_every=eval_every,
         patience=patience,
+        tier_weights=tier_weights,
+        max_minutes=max_minutes,
+        verify_loss=verify_loss,
         save_model=save_model,
         seed=seed,
     )
@@ -655,15 +783,19 @@ def _train_h200(
     model_name: str,
     run_name: str,
     mode: str = "lora",
-    lora_r: int = 32,
-    lr: float = 2e-4,
-    epochs: float = 1.0,
+    lora_r: int = 64,
+    lr: float = 1.5e-4,
+    epochs: float = 1.5,
     max_steps: int = 0,
     max_len: int = 2048,
-    max_tokens_per_microbatch: int = 8192,
+    max_tokens_per_microbatch: int = 16384,
     grad_accum: int = 4,
-    eval_every: int = 25,
+    eval_every: int = 50,
     patience: int = 3,
+    tier_weights: str = "",
+    max_minutes: float = 0.0,
+    grad_ckpt: bool = False,
+    verify_loss: bool = False,
     save_model: bool = True,
     seed: int = 42,
 ) -> dict[str, Any]:
@@ -680,6 +812,10 @@ def _train_h200(
         grad_accum=grad_accum,
         eval_every=eval_every,
         patience=patience,
+        tier_weights=tier_weights,
+        max_minutes=max_minutes,
+        grad_ckpt=grad_ckpt,
+        verify_loss=verify_loss,
         save_model=save_model,
         seed=seed,
     )
@@ -730,22 +866,22 @@ def predict(
 @app.local_entrypoint()
 def smoke_train(
     model: str = "Qwen/Qwen3.5-9B",
-    name: str = "smoke-qwen35-9b-lora",
+    name: str = "smoke-qwen35-9b-fast",
     mode: str = "lora",
-    gpu: str = "a100",
-    lora_r: int = 32,
-    lr: float = 2e-4,
-    steps: int = 40,
-    max_tokens_mb: int = 6144,
-    grad_accum: int = 4,
-    eval_every: int = 20,
+    gpu: str = "h200",
+    lora_r: int = 64,
+    lr: float = 1.5e-4,
+    steps: int = 15,
+    max_tokens_mb: int = 8192,
+    grad_accum: int = 8,
+    eval_every: int = 10,
+    grad_ckpt: bool = False,
+    verify_loss: bool = True,
     save_model: bool = False,
 ) -> None:
-    """Short training smoke run to benchmark throughput, VRAM, packing efficiency, and val loss drop."""
+    """Short training smoke run to benchmark throughput, VRAM, packing efficiency, and verify exact loss."""
     fn = _train_h200 if gpu.lower() == "h200" else _train_a100
-    res = fn.remote(
-        model,
-        name,
+    kwargs: dict[str, Any] = dict(
         mode=mode,
         lora_r=lora_r,
         lr=lr,
@@ -754,8 +890,12 @@ def smoke_train(
         max_tokens_per_microbatch=max_tokens_mb,
         grad_accum=grad_accum,
         eval_every=eval_every,
+        verify_loss=verify_loss,
         save_model=save_model,
     )
+    if gpu.lower() == "h200":
+        kwargs["grad_ckpt"] = grad_ckpt
+    res = fn.remote(model, name, **kwargs)
     print(json.dumps(res, indent=2))
     out = Path("runs") / f"{name}.log.json"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -769,19 +909,20 @@ def train(
     name: str = "ft1",
     mode: str = "lora",
     gpu: str = "h200",
-    lora_r: int = 32,
-    lr: float = 1e-4,
-    epochs: float = 2.0,
+    lora_r: int = 64,
+    lr: float = 1.5e-4,
+    epochs: float = 1.5,
     max_tokens_mb: int = 8192,
-    grad_accum: int = 4,
-    eval_every: int = 50,
+    grad_accum: int = 8,
+    eval_every: int = 40,
     patience: int = 3,
+    tier_weights: str = "human_expert=2,human_open=2,human_verified=2,frontier_strong=1,contributor_frontier=1,frontier_flash=0.5",
+    max_minutes: float = 95.0,
+    grad_ckpt: bool = False,
 ) -> None:
-    """Full fine-tuning run with val-loss early stopping & best-checkpoint merging."""
+    """Full fine-tuning run with val-loss early stopping, tier weighting, & budget guard."""
     fn = _train_h200 if gpu.lower() == "h200" else _train_a100
-    res = fn.remote(
-        model,
-        name,
+    kwargs: dict[str, Any] = dict(
         mode=mode,
         lora_r=lora_r,
         lr=lr,
@@ -791,10 +932,97 @@ def train(
         grad_accum=grad_accum,
         eval_every=eval_every,
         patience=patience,
+        tier_weights=tier_weights,
+        max_minutes=max_minutes,
         save_model=True,
     )
+    if gpu.lower() == "h200":
+        kwargs["grad_ckpt"] = grad_ckpt
+    res = fn.remote(model, name, **kwargs)
     print(json.dumps(res, indent=2))
     out = Path("runs") / f"{name}.log.json"
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(res, indent=2), encoding="utf-8")
     print(f"Saved {out}")
+
+
+# ------------------------------------------------------------------ Hugging Face publish (CPU, Modal -> Hub)
+pub_image = (
+    modal.Image.debian_slim(python_version="3.12")
+    .pip_install("huggingface-hub>=0.30.0")
+    .env({"HF_HOME": "/hf"})
+    .add_local_python_source("interpres")
+)
+
+
+@app.function(
+    image=pub_image,
+    cpu=2,
+    memory=4096,
+    timeout=1800,
+    volumes={"/ckpt": ckpt_vol},
+    secrets=[modal.Secret.from_name("huggingface")],
+)
+def _publish_hf(
+    run_name: str,
+    repo_id: str,
+    card_md: str,
+    tag: str = "v1",
+) -> dict[str, Any]:
+    """Upload merged weights directly from Modal volume to Hugging Face and verify every file's size."""
+    from huggingface_hub import HfApi
+    from interpres.prompts import SYSTEM_MARKDOWN, SYSTEM_PLAIN
+
+    model_dir = Path("/ckpt") / run_name / "model"
+    if not model_dir.is_dir():
+        raise FileNotFoundError(f"Missing merged model directory on volume: {model_dir}")
+
+    # Write model card and canonical prompts alongside the weights
+    (model_dir / "README.md").write_text(card_md, encoding="utf-8")
+    (model_dir / "prompt_markdown.txt").write_text(SYSTEM_MARKDOWN + "\n", encoding="utf-8")
+    (model_dir / "prompt_plain.txt").write_text(SYSTEM_PLAIN + "\n", encoding="utf-8")
+    ckpt_vol.commit()
+
+    api = HfApi()
+    api.create_repo(repo_id=repo_id, repo_type="model", exist_ok=True, private=False)
+    commit_info = api.upload_folder(
+        folder_path=str(model_dir),
+        repo_id=repo_id,
+        repo_type="model",
+        commit_message=f"Upload {run_name} ({tag})",
+    )
+    rev = commit_info.oid
+
+    # Fail-closed size verification on the Hub (never trust exit 0 blindly)
+    remote_files = {f.rfilename: f.size for f in api.list_repo_tree(repo_id, repo_type="model", recursive=True) if hasattr(f, "size") and f.size is not None}
+    local_files = {str(p.relative_to(model_dir)): p.stat().st_size for p in model_dir.rglob("*") if p.is_file()}
+    missing = [k for k in local_files if k not in remote_files]
+    size_bad = [(k, local_files[k], remote_files.get(k)) for k in local_files if k in remote_files and remote_files[k] != local_files[k]]
+    if missing or size_bad:
+        raise RuntimeError(f"HF publish verification failed: missing={missing}, size_mismatch={size_bad}")
+
+    if tag:
+        api.create_tag(repo_id=repo_id, tag=tag, revision=rev, repo_type="model", exist_ok=True)
+
+    return {
+        "repo_id": repo_id,
+        "revision": rev,
+        "tag": tag,
+        "files_verified": len(local_files),
+        "total_gb": round(sum(local_files.values()) / (1024**3), 2),
+    }
+
+
+@app.local_entrypoint()
+def publish(
+    name: str = "ft1",
+    repo: str = "julioalonzom/interpres-9b-v1",
+    card_file: str = "",
+    tag: str = "v1",
+) -> None:
+    """Publish /ckpt/<name>/model directly from Modal to Hugging Face."""
+    if not card_file or not Path(card_file).exists():
+        raise FileNotFoundError(f"Pass --card-file pointing to the model card Markdown (got {card_file!r})")
+    card_md = Path(card_file).read_text(encoding="utf-8")
+    res = _publish_hf.remote(name, repo, card_md, tag=tag)
+    print(json.dumps(res, indent=2))

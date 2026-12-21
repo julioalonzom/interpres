@@ -77,16 +77,46 @@ def build_blind_ab_packet(
     label_b: str,
     limit: int = 40,
     seed: int = 42,
+    stratified: bool = True,
 ) -> Path:
-    """Create a randomized blind A/B evaluation packet (for human or cross-family LLM judging)."""
+    """Create a randomized blind A/B evaluation packet (for human or cross-family LLM judging).
+
+    When `stratified=True`, selects distinct Latin passages evenly across all works
+    (preferring `markdown` mode so duplicate plain/markdown pairs aren't double-judged).
+    """
     refs = [json.loads(ln) for ln in ref_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip()]
     pa = {json.loads(ln)["id"]: json.loads(ln)["prediction"] for ln in preds_a.read_text(encoding="utf-8").splitlines() if ln.strip()}
     pb = {json.loads(ln)["id"]: json.loads(ln)["prediction"] for ln in preds_b.read_text(encoding="utf-8").splitlines() if ln.strip()}
 
     rng = random.Random(seed)
-    chosen = list(refs)
-    rng.shuffle(chosen)
-    chosen = chosen[:limit]
+    if stratified:
+        # Prefer markdown rows (avoid judging identical Latin twice in plain & md)
+        md_refs = [r for r in refs if r.get("mode") == "markdown"]
+        pool = md_refs if len(md_refs) >= limit else list(refs)
+        by_work: dict[str, list[dict[str, Any]]] = {}
+        for r in pool:
+            by_work.setdefault(r["work"], []).append(r)
+        for rows in by_work.values():
+            rng.shuffle(rows)
+        chosen: list[dict[str, Any]] = []
+        works = sorted(by_work.keys())
+        rng.shuffle(works)
+        idx_map = {w: 0 for w in works}
+        while len(chosen) < min(limit, len(pool)):
+            added = False
+            for w in works:
+                i = idx_map[w]
+                if i < len(by_work[w]) and len(chosen) < limit:
+                    chosen.append(by_work[w][i])
+                    idx_map[w] = i + 1
+                    added = True
+            if not added:
+                break
+        rng.shuffle(chosen)
+    else:
+        chosen = list(refs)
+        rng.shuffle(chosen)
+        chosen = chosen[:limit]
 
     out_dir.mkdir(parents=True, exist_ok=True)
     packet_rows: list[dict[str, Any]] = []
@@ -102,25 +132,31 @@ def build_blind_ab_packet(
             {
                 "item": idx,
                 "id": rid,
+                "work": r["work"],
+                "tier": r.get("tier", ""),
                 "candidate_1": label_b if flip else label_a,
                 "candidate_2": label_a if flip else label_b,
             }
         )
-        packet_rows.append(
-            {
-                "item": idx,
-                "id": rid,
-                "work": r["work"],
-                "author": r["author"],
-                "mode": r["mode"],
-                "la": r["la"],
-                "candidate_1": cand_1,
-                "candidate_2": cand_2,
-            }
-        )
+        row = {
+            "item": idx,
+            "id": rid,
+            "work": r["work"],
+            "author": r["author"],
+            "title": r.get("title", ""),
+            "mode": r["mode"],
+            "la": r["la"],
+            "candidate_1": cand_1,
+            "candidate_2": cand_2,
+        }
+        if r.get("prev_la"):
+            row["prev_la"] = r["prev_la"]
+        packet_rows.append(row)
+        md_lines.append(f"## Item {idx} — {r['author']} ({r['work']}, `{r['mode']}`)\n")
+        if r.get("prev_la"):
+            md_lines.append(f"**Preceding Latin (context only):**\n> {r['prev_la'][-600:]}\n")
         md_lines.extend(
             [
-                f"## Item {idx} — {r['author']} ({r['work']}, `{r['mode']}`)\n",
                 f"**Latin:**\n> {r['la']}\n",
                 f"**Candidate 1:**\n{cand_1}\n",
                 f"**Candidate 2:**\n{cand_2}\n",
@@ -135,3 +171,68 @@ def build_blind_ab_packet(
     (out_dir / "packet.md").write_text("\n".join(md_lines), encoding="utf-8")
     (out_dir / "key.json").write_text(json.dumps(key_rows, indent=2), encoding="utf-8")
     return packet_path
+
+
+def unblind_ab_verdicts(key_path: Path, verdicts_jsonl: Path) -> dict[str, Any]:
+    """Unblind pairwise + GEMBA-MQM verdicts JSONL against key.json."""
+    key = {row["item"]: row for row in json.loads(key_path.read_text(encoding="utf-8"))}
+    verdicts = [json.loads(ln) for ln in verdicts_jsonl.read_text(encoding="utf-8").splitlines() if ln.strip()]
+    labels = sorted({v["candidate_1"] for v in key.values()} | {v["candidate_2"] for v in key.values()})
+    wins: dict[str, int] = {lb: 0 for lb in labels}
+    wins["tie"] = 0
+    penalties: dict[str, list[int]] = {lb: [] for lb in labels}
+    sev_counts: dict[str, dict[str, int]] = {lb: {"minor": 0, "major": 0, "critical": 0} for lb in labels}
+    by_work: dict[str, dict[str, int]] = {}
+    details: list[dict[str, Any]] = []
+
+    for v in verdicts:
+        item = int(v["item"])
+        k = key[item]
+        c1, c2 = k["candidate_1"], k["candidate_2"]
+        e1 = v.get("candidate_1_errors", [])
+        e2 = v.get("candidate_2_errors", [])
+        p1, p2 = mqm_penalty(e1), mqm_penalty(e2)
+        penalties[c1].append(p1)
+        penalties[c2].append(p2)
+        for e in e1:
+            s = str(e.get("severity", "")).lower()
+            if s in sev_counts[c1]:
+                sev_counts[c1][s] += 1
+        for e in e2:
+            s = str(e.get("severity", "")).lower()
+            if s in sev_counts[c2]:
+                sev_counts[c2][s] += 1
+
+        raw_w = str(v.get("winner", "tie")).strip().lower()
+        if raw_w in ("1", "candidate_1", "c1"):
+            w_label = c1
+        elif raw_w in ("2", "candidate_2", "c2"):
+            w_label = c2
+        else:
+            w_label = "tie"
+        wins[w_label] += 1
+        wk = k.get("work", "unknown")
+        by_work.setdefault(wk, {lb: 0 for lb in labels} | {"tie": 0})[w_label] += 1
+        details.append(
+            {
+                "item": item,
+                "id": k["id"],
+                "work": wk,
+                "winner": w_label,
+                f"penalty_{c1}": p1,
+                f"penalty_{c2}": p2,
+                f"errors_{c1}": e1,
+                f"errors_{c2}": e2,
+                "rationale": v.get("rationale", ""),
+            }
+        )
+
+    return {
+        "n_items": len(verdicts),
+        "wins": wins,
+        "mean_mqm_penalty": {lb: round(sum(ps) / max(1, len(ps)), 2) for lb, ps in penalties.items()},
+        "total_mqm_penalty": {lb: sum(ps) for lb, ps in penalties.items()},
+        "severity_counts": sev_counts,
+        "by_work": by_work,
+        "details": details,
+    }

@@ -7,12 +7,61 @@
 # or `val`. New works donate held-out test sections BEFORE their first train run.
 #
 # PROVENANCE TIERS:
-#   human_open           - Human scholarly translations with open use/adapt permission
+#   human_expert         - Original translation by a domain-expert human scholar/friar (CC0/open)
+#   human_open           - Human scholarly translations with open use/adapt permission (Peter Simpson)
+#   human_verified       - AI-drafted translation corrected & verified by a domain-expert human
 #   frontier_strong      - CC0/CC-BY Vetera Novis works by Sonnet/Opus/GPT-6.1-Sol + ROOT
 #   frontier_flash       - CC0/CC-BY Vetera Novis works by Gemini 3.8 Flash (+ Sonnet QA)
 #   contributor_frontier - Contributor Opus/Sonnet works with website-only permission
 #                          (public_export MUST be false; opt-in local training only)
 #   excluded             - Never trained on (Haiku/DeepSeek drafts, Benziger PD Summa, etc.)
+
+# ============================================================================
+# TIER 0: HUMAN EXPERT & HUMAN-VERIFIED (DOMINICAN FRIAR — SPIRITUAL HEDGEHOG)
+# ============================================================================
+
+[[works]]
+slug = "caietani-quaestiones-de-sacramentis"
+title = "Quaestiones de Sacramentis (Articulus unicus)"
+author = "Tommaso de Vio Cajetan"
+century = 16
+genre = "baroque_treatise"
+tier = "human_expert"
+translator = "spiritual_hedgehog (Dominican friar)"
+license = "CC0-1.0"
+public_export = true
+split = "train"
+val_fraction_tail = 0.0
+notes = "Original human/expert translation contributed under CC0-1.0 by spiritual_hedgehog (Dominican friar)."
+
+[[works]]
+slug = "tractatus-de-vera-et-legitima-concordia"
+title = "Tractatus de vera et legitima concordia"
+author = "Domingo Báñez"
+century = 16
+genre = "baroque_treatise"
+tier = "human_verified"
+translator = "Vetera Novis (human-corrected/verified by spiritual_hedgehog)"
+license = "CC0-1.0"
+public_export = true
+split = "train"
+val_fraction_tail = 0.0
+notes = "Domingo Báñez treatise (9 sections, ~30k EN words) with 7 approved human corrections/verifications by spiritual_hedgehog (Dominican friar)."
+
+[[works]]
+slug = "cursus-philosophicus-thomisticus-prima-pars-philosophiae-naturalis"
+title = "Cursus Philosophicus Thomisticus, Prima Pars Philosophiae Naturalis (verified sections)"
+author = "John of St. Thomas (Poinsot)"
+century = 17
+genre = "baroque_treatise"
+tier = "human_verified"
+translator = "Vetera Novis (human-corrected/verified by spiritual_hedgehog)"
+license = "CC-BY-4.0"
+public_export = true
+split = "train"
+include_section_slugs = ["sec-1", "appended-101-1", "appended-101-2"]
+val_fraction_tail = 0.0
+notes = "Specific sections corrected/verified by spiritual_hedgehog (Dominican friar); Poinsot De Anima remains held out as an unseen work in test_bench."
 
 # ============================================================================
 # TIER 1: HUMAN SCHOLARLY (OPEN LICENSE — PETER SIMPSON)

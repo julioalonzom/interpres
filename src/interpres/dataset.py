@@ -37,7 +37,14 @@ from interpres.text import (
     word_ngrams,
 )
 
-DEFAULT_TIERS = ("human_open", "frontier_strong", "frontier_flash", "contributor_frontier")
+DEFAULT_TIERS = (
+    "human_expert",
+    "human_open",
+    "human_verified",
+    "frontier_strong",
+    "frontier_flash",
+    "contributor_frontier",
+)
 
 
 @dataclass
@@ -424,6 +431,10 @@ def build_dataset(
             sections = load_cached_sections(wdir)
         else:
             sections = load_local_aligned(Path(work.local_path or ""))
+
+        if work.include_section_slugs:
+            allow = set(work.include_section_slugs)
+            sections = [s for s in sections if s["section_slug"] in allow]
 
         part = _split_sections(work, sections)
         st: dict[str, int] = Counter()
