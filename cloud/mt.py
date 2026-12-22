@@ -451,24 +451,39 @@ def _run_train(
 
     torch.manual_seed(seed)
     t0 = time.time()
-    is_q3 = _is_qwen3_family(model_name)
+    src = model_name
+    if model_name.startswith("ckpt:"):
+        src = f"/ckpt/{model_name[5:]}"
+        if (Path(src) / "model").is_dir():
+            src = str(Path(src) / "model")
 
-    tok = AutoTokenizer.from_pretrained(model_name)
+    is_q35 = _is_qwen35(model_name) or _is_qwen35(src)
+    is_q3 = _is_qwen3_family(model_name) or _is_qwen3_family(src)
+    cfg_p = Path(src) / "config.json"
+    if cfg_p.exists():
+        mt = json.loads(cfg_p.read_text(encoding="utf-8")).get("model_type", "").lower()
+        if "qwen3_5" in mt:
+            is_q35 = True
+            is_q3 = True
+        elif "qwen3" in mt:
+            is_q3 = True
+
+    tok = AutoTokenizer.from_pretrained(src)
     if tok.pad_token_id is None:
         tok.pad_token = tok.eos_token
 
     # Load model: Qwen3.5 uses AutoModelForImageTextToText or AutoModelForCausalLM depending on class
     load_kwargs = {"dtype": torch.bfloat16, "device_map": "cuda"}
-    if _is_qwen35(model_name):
+    if is_q35:
         from transformers import AutoModelForImageTextToText
 
-        model = AutoModelForImageTextToText.from_pretrained(model_name, **load_kwargs)
+        model = AutoModelForImageTextToText.from_pretrained(src, **load_kwargs)
         # Freeze unused vision tower so zero optimizer memory/compute is spent on it
         for n, p in model.named_parameters():
             if "visual" in n or "vision" in n:
                 p.requires_grad = False
     else:
-        model = AutoModelForCausalLM.from_pretrained(model_name, **load_kwargs)
+        model = AutoModelForCausalLM.from_pretrained(src, **load_kwargs)
 
     model.config.use_cache = False
     if grad_ckpt:
@@ -720,7 +735,7 @@ def _run_train(
         # Merge & export the best checkpoint (if saved and earlier than final step) or final weights
         out_model = run_dir / "model"
         best_dir = run_dir / "best"
-        if mode == "lora" and best_dir.exists() and best_step > 0 and best_step < step:
+        if mode == "lora" and patience > 0 and best_dir.exists() and best_step > 0 and best_step < step:
             from peft import PeftModel
             base_m = model.unload()
             best_peft = PeftModel.from_pretrained(base_m, best_dir)
@@ -798,6 +813,8 @@ def _train_h200(
     verify_loss: bool = False,
     save_model: bool = True,
     seed: int = 42,
+    train_file: str = "/data/train.jsonl",
+    val_file: str = "/data/val.jsonl",
 ) -> dict[str, Any]:
     return _run_train(
         model_name,
@@ -818,12 +835,14 @@ def _train_h200(
         verify_loss=verify_loss,
         save_model=save_model,
         seed=seed,
+        train_file=train_file,
+        val_file=val_file,
     )
 
 
 # ------------------------------------------------------------------ local entrypoints
 @app.local_entrypoint()
-def upload(data_dir: str = "data") -> None:
+def upload(data_dir: str = "data", extra_file: str = "") -> None:
     """Upload built dataset JSONL files to the Modal `interpres-data` volume."""
     src = Path(data_dir)
     files = ["train.jsonl", "val.jsonl", "test.jsonl", "test_bench.jsonl", "manifest.json"]
@@ -833,6 +852,12 @@ def upload(data_dir: str = "data") -> None:
             if p.exists():
                 print(f"[upload] {p} ({p.stat().st_size / 1e6:.2f} MB) -> /{fn}")
                 batch.put_file(str(p), f"/{fn}")
+        if extra_file:
+            ep = Path(extra_file)
+            if not ep.exists():
+                raise FileNotFoundError(ep)
+            print(f"[upload] {ep} ({ep.stat().st_size / 1e6:.2f} MB) -> /{ep.name}")
+            batch.put_file(str(ep), f"/{ep.name}")
     print("Upload complete.")
 
 
@@ -919,6 +944,8 @@ def train(
     tier_weights: str = "human_expert=2,human_open=2,human_verified=2,frontier_strong=1,contributor_frontier=1,frontier_flash=0.5",
     max_minutes: float = 95.0,
     grad_ckpt: bool = False,
+    train_file: str = "/data/train.jsonl",
+    val_file: str = "/data/val.jsonl",
 ) -> None:
     """Full fine-tuning run with val-loss early stopping, tier weighting, & budget guard."""
     fn = _train_h200 if gpu.lower() == "h200" else _train_a100
@@ -935,6 +962,8 @@ def train(
         tier_weights=tier_weights,
         max_minutes=max_minutes,
         save_model=True,
+        train_file=train_file,
+        val_file=val_file,
     )
     if gpu.lower() == "h200":
         kwargs["grad_ckpt"] = grad_ckpt
@@ -968,6 +997,7 @@ def _publish_hf(
     repo_id: str,
     card_md: str,
     tag: str = "v1",
+    private: bool = False,
 ) -> dict[str, Any]:
     """Upload merged weights directly from Modal volume to Hugging Face and verify every file's size."""
     from huggingface_hub import HfApi
@@ -984,7 +1014,7 @@ def _publish_hf(
     ckpt_vol.commit()
 
     api = HfApi()
-    api.create_repo(repo_id=repo_id, repo_type="model", exist_ok=True, private=False)
+    api.create_repo(repo_id=repo_id, repo_type="model", exist_ok=True, private=private)
     commit_info = api.upload_folder(
         folder_path=str(model_dir),
         repo_id=repo_id,
@@ -1019,10 +1049,11 @@ def publish(
     repo: str = "julioalonzom/interpres-9b-v1",
     card_file: str = "",
     tag: str = "v1",
+    private: bool = False,
 ) -> None:
     """Publish /ckpt/<name>/model directly from Modal to Hugging Face."""
     if not card_file or not Path(card_file).exists():
         raise FileNotFoundError(f"Pass --card-file pointing to the model card Markdown (got {card_file!r})")
     card_md = Path(card_file).read_text(encoding="utf-8")
-    res = _publish_hf.remote(name, repo, card_md, tag=tag)
+    res = _publish_hf.remote(name, repo, card_md, tag=tag, private=private)
     print(json.dumps(res, indent=2))
