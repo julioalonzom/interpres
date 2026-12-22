@@ -127,6 +127,7 @@ def _run_vllm_predict(
     temperature: float = 0.0,
     max_model_len: int = 4096,
     limit: int = 0,
+    quantization: str = "",
 ) -> dict[str, Any]:
     import numpy as np
     from vllm import LLM, SamplingParams
@@ -162,6 +163,8 @@ def _run_vllm_predict(
     }
     if is_q35:
         llm_kwargs["language_model_only"] = True
+    if quantization:
+        llm_kwargs["quantization"] = quantization
 
     llm = LLM(**llm_kwargs)
     load_s = time.time() - t0
@@ -253,8 +256,37 @@ def _predict_l40s(
     temperature: float = 0.0,
     max_model_len: int = 4096,
     limit: int = 0,
+    quantization: str = "",
 ) -> dict[str, Any]:
-    return _run_vllm_predict(model_name, split_file, out_file, max_tokens, temperature, max_model_len, limit)
+    return _run_vllm_predict(model_name, split_file, out_file, max_tokens, temperature, max_model_len, limit, quantization)
+
+
+@app.function(image=vllm_image, gpu="A100-80GB", memory=32768, timeout=1800, volumes=VOLS, secrets=[modal.Secret.from_name("huggingface")])
+def _predict_a100(
+    model_name: str,
+    split_file: str,
+    out_file: str,
+    max_tokens: int = 1600,
+    temperature: float = 0.0,
+    max_model_len: int = 4096,
+    limit: int = 0,
+    quantization: str = "",
+) -> dict[str, Any]:
+    return _run_vllm_predict(model_name, split_file, out_file, max_tokens, temperature, max_model_len, limit, quantization)
+
+
+@app.function(image=vllm_image, gpu="H200", memory=49152, timeout=1800, volumes=VOLS, secrets=[modal.Secret.from_name("huggingface")])
+def _predict_h200(
+    model_name: str,
+    split_file: str,
+    out_file: str,
+    max_tokens: int = 1600,
+    temperature: float = 0.0,
+    max_model_len: int = 4096,
+    limit: int = 0,
+    quantization: str = "",
+) -> dict[str, Any]:
+    return _run_vllm_predict(model_name, split_file, out_file, max_tokens, temperature, max_model_len, limit, quantization)
 
 
 # ------------------------------------------------------------------ training
@@ -486,7 +518,11 @@ def _run_train(
         model = AutoModelForCausalLM.from_pretrained(src, **load_kwargs)
 
     model.config.use_cache = False
-    if grad_ckpt:
+    # Auto-enable gradient checkpointing for >15B backbones (e.g. Qwen3.5-27B, 35B-A3B) so they fit safely on 1x H200
+    raw_total_params = sum(p.numel() for p in model.parameters())
+    if grad_ckpt or raw_total_params > 15_000_000_000:
+        if not grad_ckpt:
+            print(f"[auto-grad-ckpt] enabling gradient checkpointing for {raw_total_params/1e9:.1f}B model", flush=True)
         model.gradient_checkpointing_enable(gradient_checkpointing_kwargs={"use_reentrant": False})
 
     if mode == "lora":
@@ -870,14 +906,27 @@ def predict(
     max_tokens: int = 1600,
     temperature: float = 0.0,
     limit: int = 0,
+    quantization: str = "",
 ) -> None:
     """Run fast batched vLLM predictions on Modal and download them to runs/<name>.jsonl."""
     if gpu == "auto":
         low = model.lower()
-        gpu = "l40s" if any(k in low for k in ("8b", "9b", "12b", "14b")) else "a10"
+        if any(k in low for k in ("27b", "30b", "32b", "35b")) and "fp8" not in low and quantization != "fp8":
+            gpu = "a100"
+        elif any(k in low for k in ("8b", "9b", "12b", "14b", "27b", "30b", "32b", "35b")):
+            gpu = "l40s"
+        else:
+            gpu = "a10"
     out_remote = f"/ckpt/preds/{name}.jsonl"
-    fn = _predict_l40s if gpu.lower() == "l40s" else _predict_a10
-    res = fn.remote(model, split, out_remote, max_tokens=max_tokens, temperature=temperature, limit=limit)
+    g = gpu.lower()
+    if g == "h200":
+        res = _predict_h200.remote(model, split, out_remote, max_tokens=max_tokens, temperature=temperature, limit=limit, quantization=quantization)
+    elif g in ("a100", "a100-80gb"):
+        res = _predict_a100.remote(model, split, out_remote, max_tokens=max_tokens, temperature=temperature, limit=limit, quantization=quantization)
+    elif g == "l40s":
+        res = _predict_l40s.remote(model, split, out_remote, max_tokens=max_tokens, temperature=temperature, limit=limit, quantization=quantization)
+    else:
+        res = _predict_a10.remote(model, split, out_remote, max_tokens=max_tokens, temperature=temperature, limit=limit)
     print(json.dumps(res, indent=2))
 
     # Download predictions locally immediately
